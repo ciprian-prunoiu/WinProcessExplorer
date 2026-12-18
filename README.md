@@ -1,5 +1,11 @@
 # WinProcessExplorer
 
+![Delphi](https://img.shields.io/badge/Delphi-12%20Athens-red?style=for-the-badge&logo=delphi&logoColor=white)
+![Skia4Delphi](https://img.shields.io/badge/Skia4Delphi-UI-blue?style=for-the-badge)
+![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Win32%20%7C%20Win64-lightgrey?style=for-the-badge&logo=windows&logoColor=white)
+![Language](https://img.shields.io/badge/Language-Object%20Pascal-orange?style=for-the-badge)
+![Architecture](https://img.shields.io/badge/Architecture-Native%20Windows-blueviolet?style=for-the-badge)
+
 A Windows process and system monitoring application built with **Delphi 12 (VCL)** and **Skia4Delphi**. WinProcessExplorer brings live system telemetry and a Task Manager-style process view into a custom dark interface rendered with a set of reusable Skia-based VCL controls developed for this project.
 
 > **Project status**
@@ -11,13 +17,13 @@ A Windows process and system monitoring application built with **Delphi 12 (VCL)
 
 The following images are intended to show the application UI and its custom controls. Add the screenshots to `Docs/screenshots/` using these filenames, or update the paths below to match the actual image names.
 
-### Main dashboard
+## 📸 Main Window
 
 <p align="center">
   <img src="Docs/screenshots/main-window.png" alt="Main Window" width="800">
 </p>
 
-*The main window combines system-wide CPU, memory, disk and network indicators, historical charts, progress bars and a grouped process list.
+*The main window combines system-wide CPU, memory, disk and network indicators, historical charts, progress bars and a grouped process list.*
 
 ---
 
