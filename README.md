@@ -55,15 +55,7 @@ The following images are intended to show the application UI and its custom cont
 
 ## 🎬 YouTube videos
 
-- **Application overview** — [Watch on YouTube](https://www.youtube.com/watch?v=OVERVIEW_VIDEO_ID)
-- **Process monitoring and grouping** — [Watch on YouTube](https://www.youtube.com/watch?v=PROCESS_VIDEO_ID)
-- **Custom Skia VCL controls** — [Watch on YouTube](https://www.youtube.com/watch?v=SKIA_CONTROLS_VIDEO_ID)
-
-To display a YouTube thumbnail instead of a text link, replace `YOUTUBE_VIDEO_ID` with the ID of the published video:
-
-```markdown
-[![WinProcessExplorer demo](https://img.youtube.com/vi/BYVd5frOx3w/0.jpg)](https://www.youtube.com/watch?v=BYVd5frOx3w)
-```
+**Application overview** — [Watch on YouTube](https://youtu.be/BYVd5frOx3w)
 
 ---
 
