@@ -27,23 +27,29 @@ The following images are intended to show the application UI and its custom cont
 
 ---
 
-### Process list and application groups
+## Process list and application groups
 
-![WinProcessExplorer process list](Docs/screenshots/process-list.png)
+<p align="center">
+  <img src="Docs/screenshots/process-list.png" alt="Main Window" width="800">
+</p>
 
-The process grid separates applications, background processes and Windows processes. Application processes are grouped under their visible top-level application, with child processes available through the expandable tree.
+*The process grid separates applications, background processes and Windows processes. Application processes are grouped under their visible top-level application, with child processes available through the expandable tree.*
 
-### Process details
+## Process details
 
-![WinProcessExplorer process details dialog](Docs/screenshots/process-details.png)
+<p align="center">
+  <img src="Docs/screenshots/process-details.png" alt="Main Window" width="800">
+</p>
 
-The details dialog displays information about the selected process, including its PID, parent PID, user, category, thread count, memory usage, last displayed CPU value, status and executable path when it can be resolved.
+*The details dialog displays information about the selected process, including its PID, parent PID, user, category, thread count, memory usage, last displayed CPU value, status and executable path when it can be resolved.*
 
-### Custom Skia controls
+## Custom Skia controls
 
-![WinProcessExplorer custom Skia controls](Docs/screenshots/skia-controls.png)
+<p align="center">
+  <img src="Docs/screenshots/skia-controls.png" alt="Main Window" width="800">
+</p>
 
-The dashboard is built using reusable controls created for this application: cards, charts, progress indicators, buttons and a data grid.
+*The dashboard is built using reusable controls created for this application: cards, charts, progress indicators, buttons and a data grid.*
 
 ---
 
