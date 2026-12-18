@@ -1,0 +1,60 @@
+﻿<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+    <PropertyGroup>
+        <ProjectGuid>{C4E78B03-F5E1-46AC-B014-9E87BBBE33E9}</ProjectGuid>
+    </PropertyGroup>
+    <ItemGroup>
+        <Projects Include="WinProcessExplorer.dproj">
+            <Dependencies/>
+        </Projects>
+        <Projects Include="mySkiaControls\Packages\mySkiaControlsDesign.dproj">
+            <Dependencies/>
+        </Projects>
+        <Projects Include="mySkiaControls\Packages\mySkiaControlsRuntime.dproj">
+            <Dependencies/>
+        </Projects>
+    </ItemGroup>
+    <ProjectExtensions>
+        <Borland.Personality>Default.Personality.12</Borland.Personality>
+        <Borland.ProjectType/>
+        <BorlandProject>
+            <Default.Personality/>
+        </BorlandProject>
+    </ProjectExtensions>
+    <Target Name="WinProcessExplorer">
+        <MSBuild Projects="WinProcessExplorer.dproj"/>
+    </Target>
+    <Target Name="WinProcessExplorer:Clean">
+        <MSBuild Projects="WinProcessExplorer.dproj" Targets="Clean"/>
+    </Target>
+    <Target Name="WinProcessExplorer:Make">
+        <MSBuild Projects="WinProcessExplorer.dproj" Targets="Make"/>
+    </Target>
+    <Target Name="mySkiaControlsDesign">
+        <MSBuild Projects="mySkiaControls\Packages\mySkiaControlsDesign.dproj"/>
+    </Target>
+    <Target Name="mySkiaControlsDesign:Clean">
+        <MSBuild Projects="mySkiaControls\Packages\mySkiaControlsDesign.dproj" Targets="Clean"/>
+    </Target>
+    <Target Name="mySkiaControlsDesign:Make">
+        <MSBuild Projects="mySkiaControls\Packages\mySkiaControlsDesign.dproj" Targets="Make"/>
+    </Target>
+    <Target Name="mySkiaControlsRuntime">
+        <MSBuild Projects="mySkiaControls\Packages\mySkiaControlsRuntime.dproj"/>
+    </Target>
+    <Target Name="mySkiaControlsRuntime:Clean">
+        <MSBuild Projects="mySkiaControls\Packages\mySkiaControlsRuntime.dproj" Targets="Clean"/>
+    </Target>
+    <Target Name="mySkiaControlsRuntime:Make">
+        <MSBuild Projects="mySkiaControls\Packages\mySkiaControlsRuntime.dproj" Targets="Make"/>
+    </Target>
+    <Target Name="Build">
+        <CallTarget Targets="WinProcessExplorer;mySkiaControlsDesign;mySkiaControlsRuntime"/>
+    </Target>
+    <Target Name="Clean">
+        <CallTarget Targets="WinProcessExplorer:Clean;mySkiaControlsDesign:Clean;mySkiaControlsRuntime:Clean"/>
+    </Target>
+    <Target Name="Make">
+        <CallTarget Targets="WinProcessExplorer:Make;mySkiaControlsDesign:Make;mySkiaControlsRuntime:Make"/>
+    </Target>
+    <Import Project="$(BDS)\Bin\CodeGear.Group.Targets" Condition="Exists('$(BDS)\Bin\CodeGear.Group.Targets')"/>
+</Project>

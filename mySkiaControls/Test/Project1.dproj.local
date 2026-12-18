@@ -1,0 +1,15 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<BorlandProject>
+	<Transactions>
+    <Transaction>2026/03/24 16:17:38.000.116,=c:\Projects\Delphi\Unit1.pas</Transaction>
+    <Transaction>2026/03/30 01:41:11.000.964,=c:\Projects\Delphi\Unit1.pas</Transaction>
+    <Transaction>2026/03/30 01:41:12.000.319,=c:\Projects\Delphi\ServerMethodsUnit1.pas</Transaction>
+    <Transaction>2026/03/30 01:41:13.000.179,=c:\Projects\Delphi\ServerContainerUnit1.pas</Transaction>
+    <Transaction>2026/04/07 17:41:28.000.767,=c:\Projects\Delphi\Unit1.pas</Transaction>
+    <Transaction>2026/06/16 20:20:07.000.493,=c:\Projects\Delphi\Unit1.pas</Transaction>
+    <Transaction>2026/12/12 01:08:49.000.194,=c:\Projects\Delphi\Unit1.pas</Transaction>
+    <Transaction>2026/12/12 01:09:51.000.078,C:\Projects\___GIT\mySkiaControls\Test\Unit1.dfm=c:\Projects\Delphi\Unit1.dfm</Transaction>
+    <Transaction>2026/12/12 01:09:51.000.078,C:\Projects\___GIT\mySkiaControls\Test\Unit1.pas=c:\Projects\Delphi\Unit1.pas</Transaction>
+    <Transaction>2026/12/12 01:09:54.000.397,C:\Projects\___GIT\mySkiaControls\Test\Project1.dproj=c:\Projects\Delphi\Project1.dproj</Transaction>
+  </Transactions>
+</BorlandProject>
