@@ -15,7 +15,7 @@ A Windows process and system monitoring application built with **Delphi 12 (VCL)
 
 ## 📸 Screenshots
 
-The following images are intended to show the application UI and its custom controls. Add the screenshots to `Docs/screenshots/` using these filenames, or update the paths below to match the actual image names.
+The following images are intended to show the application UI and its custom controls.
 
 ## 🪟 Main Window
 
@@ -55,8 +55,6 @@ The following images are intended to show the application UI and its custom cont
 
 ## 🎬 YouTube videos
 
-Video links can be added here when the demonstrations are published. The linked-thumbnail format below makes the preview image clickable and opens the video on YouTube.
-
 - **Application overview** — [Watch on YouTube](https://www.youtube.com/watch?v=OVERVIEW_VIDEO_ID)
 - **Process monitoring and grouping** — [Watch on YouTube](https://www.youtube.com/watch?v=PROCESS_VIDEO_ID)
 - **Custom Skia VCL controls** — [Watch on YouTube](https://www.youtube.com/watch?v=SKIA_CONTROLS_VIDEO_ID)
@@ -64,7 +62,7 @@ Video links can be added here when the demonstrations are published. The linked-
 To display a YouTube thumbnail instead of a text link, replace `YOUTUBE_VIDEO_ID` with the ID of the published video:
 
 ```markdown
-[![WinProcessExplorer demo](https://img.youtube.com/vi/YOUTUBE_VIDEO_ID/0.jpg)](https://www.youtube.com/watch?v=YOUTUBE_VIDEO_ID)
+[![WinProcessExplorer demo](https://img.youtube.com/vi/BYVd5frOx3w/0.jpg)](https://www.youtube.com/watch?v=BYVd5frOx3w)
 ```
 
 ---
