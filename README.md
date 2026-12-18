@@ -13,7 +13,7 @@ A Windows process and system monitoring application built with **Delphi 12 (VCL)
 
 ---
 
-## Screenshots
+## 📸 Screenshots
 
 The following images are intended to show the application UI and its custom controls. Add the screenshots to `Docs/screenshots/` using these filenames, or update the paths below to match the actual image names.
 
@@ -27,7 +27,7 @@ The following images are intended to show the application UI and its custom cont
 
 ---
 
-## Process list and application groups
+## 🌳 Process list and application groups
 
 <p align="center">
   <img src="Docs/screenshots/process-list.png" alt="Main Window" width="800">
@@ -35,7 +35,7 @@ The following images are intended to show the application UI and its custom cont
 
 *The process grid separates applications, background processes and Windows processes. Application processes are grouped under their visible top-level application, with child processes available through the expandable tree.*
 
-## Process details
+## 🔍 Process details
 
 <p align="center">
   <img src="Docs/screenshots/process-details.png" alt="Main Window" width="800">
@@ -43,7 +43,7 @@ The following images are intended to show the application UI and its custom cont
 
 *The details dialog displays information about the selected process, including its PID, parent PID, user, category, thread count, memory usage, last displayed CPU value, status and executable path when it can be resolved.*
 
-## Custom Skia controls
+## 🎨 Custom Skia controls
 
 <p align="center">
   <img src="Docs/screenshots/skia-controls.png" alt="Main Window" width="800">
@@ -53,7 +53,7 @@ The following images are intended to show the application UI and its custom cont
 
 ---
 
-## YouTube videos
+## 🎬 YouTube videos
 
 Video links can be added here when the demonstrations are published. The linked-thumbnail format below makes the preview image clickable and opens the video on YouTube.
 
@@ -69,7 +69,7 @@ To display a YouTube thumbnail instead of a text link, replace `YOUTUBE_VIDEO_ID
 
 ---
 
-## Overview
+## 🖥️ Overview
 
 WinProcessExplorer is a native Windows desktop application for observing system activity and inspecting running processes.
 
@@ -172,19 +172,19 @@ The chart can display CPU, memory, disk activity, disk throughput and network th
 
 ---
 
-## Custom Skia4Delphi VCL controls
+## 🎨 Custom Skia4Delphi VCL controls
 
 A central part of this project is the collection of reusable Skia-based VCL controls developed alongside WinProcessExplorer. They provide a consistent dark appearance and custom drawing without relying on the standard visual appearance of the corresponding VCL controls.
 
 The controls are implemented as separate units and are used directly by the main application.
 
-### `TSkCard` — dashboard metric card
+### 📟 `TSkCard` — dashboard metric card
 
 Used for the four headline system metrics.
 
 The card presents a title, current value, trend information and a small history sparkline. It supports the dark dashboard palette and is used to keep the CPU, memory, disk and network summaries visually consistent.
 
-### `TSkChart` — time-series chart
+### 📉 `TSkChart` — time-series chart
 
 Used for the historical system telemetry.
 
@@ -203,13 +203,13 @@ The chart supports:
 
 The application supplies values through the chart's metric-query event, keeping data collection separate from chart rendering.
 
-### `TSkProgressBarStatus` — status progress indicator
+### ⏳ `TSkProgressBarStatus` — status progress indicator
 
 Used for the CPU, memory and disk progress indicators.
 
 The control combines a title, a progress track, a current status value and an optional subtitle. It supports configurable minimum and maximum values, solid or gradient fills, colors, rounded corners, border and background settings, and automatic or custom status text.
 
-### `TSkDataGrid` — custom process grid
+### 📊 `TSkDataGrid` — custom process grid
 
 Used as the main process list.
 
@@ -228,19 +228,19 @@ The grid provides the data presentation and interaction needed by the process br
 
 The process hierarchy and process-specific values are supplied by the main form; the grid is responsible for presenting and interacting with those rows.
 
-### `TSkButton` — Skia button
+### 🔘 `TSkButton` — Skia button
 
 Used for Refresh, Settings, Details and Terminate actions, as well as in the dialogs.
 
 The button supports custom drawing, configurable colors and borders, rounded corners, text styling, built-in vector icons and custom SVG path data. Its visual state responds to enabled, hover, pressed and focus conditions, with mouse and keyboard interaction handled by the control.
 
-### `TSkPaintBox` — custom Skia drawing surface
+### 🎨 `TSkPaintBox` — custom Skia drawing surface
 
 The main form uses a Skia paint box to draw the small application branding area. The logo and accompanying text are drawn directly on the Skia canvas using vector shapes, paths and text.
 
 ---
 
-## Architecture
+## 🏗️ Architecture
 
 The application separates periodic telemetry collection from VCL presentation.
 
@@ -280,7 +280,7 @@ The application separates periodic telemetry collection from VCL presentation.
                            latency
 ```
 
-### Threading and UI updates
+### 🧵 Threading and UI updates
 
 `TTelemetryWorkerThread` performs telemetry collection outside the main VCL thread. Once a snapshot has been collected, the worker queues the application of that snapshot through `TThread.Queue`.
 
@@ -288,7 +288,7 @@ The main form applies the snapshot to the cards, progress indicators, chart and 
 
 A critical section protects shared state used by the worker and the main form. The worker can also be triggered for an immediate collection, for example after a manual refresh or a settings change.
 
-### Main source responsibilities
+### 🗂️ Main source responsibilities
 
 | Source unit | Responsibility |
 |---|---|
@@ -306,7 +306,7 @@ A critical section protects shared state used by the worker and the main form. T
 
 ---
 
-## Technology stack
+## 🧰 Technology stack
 
 - **Delphi 12 / Object Pascal**
 - **VCL** — native Windows desktop application framework.
@@ -320,7 +320,7 @@ The project is designed as a native Windows application. It is not a web applica
 
 ---
 
-## Requirements
+## 📋 Requirements
 
 - Windows.
 - Embarcadero RAD Studio with **Delphi 12** and VCL support.
@@ -332,7 +332,7 @@ Some process details and termination operations depend on the permissions of the
 
 ---
 
-## Building from source
+## 🛠️ Building from source
 
 1. Clone the repository:
 
@@ -352,7 +352,7 @@ Some process details and termination operations depend on the permissions of the
 
 ---
 
-## Configuration
+## ⚙️ Configuration
 
 The Settings dialog allows the user to configure:
 
@@ -363,7 +363,7 @@ A manual Refresh action requests a new telemetry snapshot without waiting for th
 
 ---
 
-## Current implementation notes and limitations
+## ⚠️ Current implementation notes and limitations
 
 - Process information is subject to Windows access permissions. Protected or elevated processes may expose only partial information.
 - A process can start or exit while a snapshot is being collected; consequently, some values can be unavailable for an individual sample.
@@ -375,13 +375,13 @@ A manual Refresh action requests a new telemetry snapshot without waiting for th
 
 ---
 
-## License
+## 📄 License
 
-No license has been specified in the current project materials. Add a `LICENSE` file and update this section before distributing the source under an open-source license.
+Distributed under the MIT License. See `LICENSE` for details.
 
 ---
 
-## Acknowledgements
+## 📬 Acknowledgements
 
 - **Embarcadero** — Delphi and the VCL framework.
 - **Skia4Delphi** — Skia graphics integration for Delphi.
