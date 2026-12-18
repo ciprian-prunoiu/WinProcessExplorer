@@ -1,8 +1,9 @@
-ï»¿unit Forms.MainForm;
+unit Forms.MainForm;
 
 interface
 
 uses
+  App.WindowTheme,
   Winapi.Messages,
   Winapi.Windows,
   Winapi.TlHelp32,
@@ -37,76 +38,132 @@ uses
   Forms.ProcessActionDialog;
 
 const
+  // Private window message used to start the worker after the form's first paint.
   WM_START_TELEMETRY = WM_APP + 101;
+  // Default UI refresh interval in milliseconds.
   UiUpdateIntervalMs = 1500;
+  // Initial maximum number of process rows requested for the grid.
   InitialProcessRowsPage = 2048;
+  // Number of additional process rows requested when the user scrolls near the end.
   ProcessRowsPageStep = 256;
+  // Upper bound for process rows to avoid unbounded grid construction.
   MaxProcessRowsCap = 2048;
+  // Minimum system CPU-time delta (100-nanosecond units) required for a meaningful process CPU calculation.
   MinCpuDelta100ns = 5000000;
 
 type
+  // High-level group used to organize processes in the grid: visible applications, background work, or
+  // operating-system activity.
   TProcessCategory = (pcApps, pcBackgrounds, pcSystem);
 
+  // One process as captured during a telemetry pass. The record keeps identity, hierarchy, resource usage,
+  // owner, and display classification together.
   TProcessSample = record
+    // Executable image name used for display and process identification.
     Name: string;
+    // Windows process identifier; the primary key used to query and select this process.
     Pid: Cardinal;
+    // PID of the parent process, used to reconstruct process hierarchy.
     ParentPid: Cardinal;
+    // PID of the top-level application process to which this process is grouped.
+    // Root process ID used to associate this process with its owning application, when known.
     AppRootPid: Cardinal;
+    // Total CPU utilization percentage at the time of this snapshot.
     CpuPct: Single;
+    // Process memory amount in megabytes, using the memory metric collected by the process enumerator.
     MemMB: Single;
+    // Number of threads reported for this process.
     Threads: Cardinal;
+    // Account name associated with the process token.
     User: string;
+    // Human-readable process status shown in the grid.
     Status: string;
+    // Display group assigned by the process classifier.
     Category: TProcessCategory;
   end;
 
+  // Cumulative CPU-time baseline for one PID. Comparing consecutive values produces CPU usage for the
+  // interval between samples.
   TProcCpuPrev = record
+    // Process identifier whose cumulative CPU times are cached.
     Pid: Cardinal;
+    // Cumulative kernel-mode execution time for this process, in Windows 100-nanosecond units.
     KernelTime: UInt64;
+    // Cumulative user-mode execution time for this process, in Windows 100-nanosecond units.
     UserTime: UInt64;
   end;
 
+  // Immutable-style data packet passed from the worker thread to the UI thread. It contains one timestamped
+  // system sample and its process list.
   TTelemetrySnapshot = record
+    // Local sample time used to identify when this snapshot was collected.
     Timestamp: TDateTime;
+    // Total CPU utilization percentage at the time of this snapshot.
     CpuPct: Single;
+    // Physical memory utilization percentage at the time of this snapshot.
     RamPct: Single;
+    // Physical-disk throughput in megabytes per second.
     DiskMBs: Single;
+    // Percentage of the sampling interval during which the physical disk was active.
     DiskActivePct: Single;
+    // Average disk transfer latency in milliseconds.
     DiskLatencyMs: Single;
+    // Combined network receive/transmit throughput in megabytes per second.
     NetMBs: Single;
+    // Time spent building this snapshot, in milliseconds.
     CollectMs: Int64;
+    // Number of process entries included in the snapshot.
     ProcessCount: Integer;
+    // Flat process records collected for this snapshot.
     Processes: TArray<TProcessSample>;
   end;
 
   TMainForm = class;
 
+  // Collects system and process telemetry away from the VCL thread, then queues completed snapshots for
+  // safe UI application.
   TTelemetryWorkerThread = class(TThread)
   private
+    // Form that receives completed snapshots and provides the synchronized telemetry collection routines.
     FOwner: TMainForm;
+    // Interruptible wait handle used for interval timing, immediate refresh requests, and worker shutdown.
     FWakeEvent: TEvent;
+    // Delay between regular telemetry samples, in milliseconds.
     FIntervalMs: Cardinal;
+    // One-shot request that makes Execute skip its normal wait and collect a sample immediately.
     FForceOnce: Boolean;
 
+    // Dynamically loaded PDH library handle; zero means the library is not available.
     FPdhDll: HMODULE;
+    // Dynamically resolved PDH entry point used to create a counter query.
     FPdhOpenQuery: function(szDataSource: PWideChar; dwUserData: DWORD_PTR;
       var phQuery: THandle): LongInt; stdcall;
+    // Dynamically resolved PDH entry point used to add a counter by its English path.
     FPdhAddEnglishCounter: function(hQuery: THandle; szFullPath: PWideChar;
       dwUserData: DWORD_PTR; var phCounter: THandle): LongInt; stdcall;
+    // Dynamically resolved PDH entry point that refreshes all counters in the query.
     FPdhCollectQueryData: function(hQuery: THandle): LongInt; stdcall;
+    // Dynamically resolved PDH entry point that reads a formatted counter value.
     FPdhGetFormattedCounterValue: function(hCounter: THandle; dwFormat: DWORD;
       lpdwType: PDWORD; pValue: Pointer): LongInt; stdcall;
+    // Dynamically resolved PDH entry point used to release the query and its counter handles.
     FPdhCloseQuery: function(hQuery: THandle): LongInt; stdcall;
 
+    // PDH query containing the disk performance counters collected together.
     FPdhQuery: THandle;
+    // Counter handle for total physical-disk bytes transferred per second.
     FPdhDiskBytesCounter: THandle;
+    // Counter handle for the percentage of time the physical disk is active.
     FPdhDiskActiveCounter: THandle;
+    // Counter handle for average disk transfer time, returned by PDH in seconds.
     FPdhLatencyCounter: THandle;
+    // Indicates that the PDH query and at least one disk counter are ready for sampling.
     FPdhReady: Boolean;
 
     procedure InitPdh;
     procedure ClosePdh;
-    procedure ReadDiskCounters(out ADiskMBs, ADiskActivePct, ALatencyMs: Single);
+    procedure ReadDiskCounters(out ADiskMBs, ADiskActivePct,
+      ALatencyMs: Single);
   protected
     procedure Execute; override;
     procedure TerminatedSet; override;
@@ -117,21 +174,38 @@ type
     procedure SetIntervalMs(AIntervalMs: Cardinal);
   end;
 
+  // Main dashboard form: owns the visual controls, telemetry state, process caches, sorting, and
+  // worker-thread coordination.
   TMainForm = class(TForm)
+    // VCL timer that requests regular worker samples and tracks the configured refresh interval.
     Timer: TTimer;
+    // Summary card showing current CPU usage and its recent sparkline.
     CardCpu: TSkCard;
+    // Summary card showing current physical-memory usage and its recent sparkline.
     CardMem: TSkCard;
+    // Summary card showing disk throughput and its recent trend.
     CardDisk: TSkCard;
+    // Summary card showing combined network throughput and its recent trend.
     CardNet: TSkCard;
+    // Time-series chart displaying the system metrics supplied by ChartQueryMetricValue.
     Chart: TSkChart;
+    // Progress indicator for current total CPU utilization.
     ProgCpu: TSkProgressBarStatus;
+    // Progress indicator for current physical-memory utilization.
     ProgMem: TSkProgressBarStatus;
+    // Progress indicator for disk active time, with average latency shown as supporting text.
     ProgDisk: TSkProgressBarStatus;
+    // Process table grouped by application/background/system category.
     Grid: TSkDataGrid;
+    // Button that requests an immediate telemetry sample and grid refresh.
     BtnRefresh: TSkButton;
+    // Button that opens the dashboard settings dialog.
     BtnSettings: TSkButton;
+    // Button that opens details for the selected process row.
     BtnDetails: TSkButton;
+    // Button that starts the selected-process termination workflow.
     BtnTerminate: TSkButton;
+    // Skia paint box responsible for drawing the application branding.
     BrandBox: TSkPaintBox;
     procedure FormCreate(Sender: TObject);
     procedure FormShow(Sender: TObject);
@@ -142,63 +216,114 @@ type
     procedure BtnSettingsClick(Sender: TObject);
     procedure BtnDetailsClick(Sender: TObject);
     procedure BtnTerminateClick(Sender: TObject);
-    procedure ChartQueryMetricValue(Sender: TObject; ASeries: TSkChartSeriesItem;
-        AMetric: TSkChartSeriesMetric; var AValue: Single; var AAccept: Boolean);
+    procedure ChartQueryMetricValue(Sender: TObject;
+      ASeries: TSkChartSeriesItem; AMetric: TSkChartSeriesMetric;
+      var AValue: Single; var AAccept: Boolean);
     procedure BrandBoxDraw(ASender: TObject; const ACanvas: ISkCanvas;
       const ADest: TRectF; const AOpacity: Single);
   private
+    // Protects state shared by the UI thread and telemetry worker, including trigger flags and process-row
+    // limits.
     FCritSec: TCriticalSection;
 
+    // Latest total CPU percentage copied from the worker snapshot.
     FCpu: Single;
+    // Latest physical-memory usage percentage.
     FRam: Single;
+    // Latest physical-disk throughput in MB/s.
     FDiskMBs: Single;
+    // Latest physical-disk active-time percentage.
     FDiskActivePct: Single;
+    // Latest average disk transfer latency in milliseconds.
     FDiskLatencyMs: Single;
+    // Latest combined network throughput in MB/s.
     FNetMBs: Single;
 
-    FTimestamps: TArray<TDateTime>;
+    // Rolling CPU samples used by the chart and card trend indicator.
     FCpuHistory: TArray<Single>;
+    // Rolling RAM percentage samples used for chart and trend presentation.
     FRamHistory: TArray<Single>;
+    // Rolling disk activity samples used by the dashboard history display.
     FDiskHistory: TArray<Single>;
+    // Rolling network-throughput samples used by the chart and trend presentation.
     FNetHistory: TArray<Single>;
 
+    // Indicates whether the previous system CPU counters are available for delta calculations.
     FHasPrevCpuTimes: Boolean;
+    // Previous cumulative idle time from the system CPU counters.
     FPrevIdle: UInt64;
+    // Previous cumulative kernel time from the system CPU counters.
     FPrevKernel: UInt64;
+    // Previous cumulative user time from the system CPU counters.
     FPrevUser: UInt64;
+    // Per-PID cumulative CPU-time baselines required to calculate process CPU percentages between snapshots.
     FPrevProcTimes: TDictionary<Cardinal, TProcCpuPrev>;
+    // Set of PIDs encountered in the current enumeration; used to prune obsolete CPU baselines.
     FSeenPids: TDictionary<Cardinal, Byte>;
 
+    // Indicates whether a baseline network byte count has been captured.
     FHasPrevNet: Boolean;
+    // Previous sum of received and transmitted bytes across non-loopback interfaces.
     FPrevNetBytes: UInt64;
+    // Measures the elapsed time between network byte-counter samples.
     FNetTimer: TStopwatch;
+    // Reusable memory buffer for the variable-sized MIB interface table returned by IP Helper.
     FNetBuf: TBytes;
 
+    // Cache mapping security identifiers to readable account names, avoiding repeated Windows account lookups.
     FUserCacheBySid: TDictionary<string, string>;
+    // Fallback cache for process-owner names when a SID-based lookup is unavailable.
     FPidUserFallbackCache: TDictionary<Cardinal, string>;
+    // Set of process IDs identified as application roots or members of visible applications.
     FAppPids: TDictionary<Cardinal, Byte>;
+    // Set of root PIDs associated with top-level visible application windows.
     FVisibleAppRootPids: TDictionary<Cardinal, Byte>;
 
+    // Most recently collected flat process list, retained for selection, sorting, and details operations.
     FSnapProcesses: TArray<TProcessSample>;
 
+    // Index of the process-grid column currently used for sorting.
     FSortColumn: Integer;
+    // True for ascending order and False for descending order in the active sort column.
     FSortAscending: Boolean;
 
+    // Background thread responsible for periodic system and process sampling.
     FWorker: TTelemetryWorkerThread;
+    // Prevents the worker from being created and started more than once.
     FWorkerStarted: Boolean;
+    // Tracks completion of the first real form paint so telemetry startup can be deferred until the UI is
+    // visible.
     FFirstPaintDone: Boolean;
+    // Shutdown guard checked by worker and queued callbacks to prevent access to form controls during
+    // destruction.
     FDestroying: Boolean;
+    // Indicates interactive window movement/resizing; snapshots can be deferred to avoid repeated expensive
+    // UI updates.
     FIsMovingOrSizing: Boolean;
+    // Marks whether a newer worker snapshot is waiting to be applied after interactive resizing ends.
     FHasPendingSnapshot: Boolean;
+    // Latest deferred snapshot retained while the form is being moved or resized.
     FPendingSnapshot: TTelemetrySnapshot;
+    // Requests a full grid redraw on the next safe UI update, for example after increasing the process row
+    // limit.
     FForceGridRedrawNext: Boolean;
+    // Original form caption retained when the live process or telemetry status temporarily changes the title.
     FBaseCaption: string;
+    // Guards snapshot application against overlapping or re-entrant UI update paths.
     FApplyingSnapshot: Boolean;
+    // Tick count of the previous UI update, used to measure elapsed time between dashboard refreshes.
     FLastUiTick: UInt64;
+    // Maximum number of process records requested for the current grid page.
     FProcessRowLimit: Integer;
+    // Number of processes returned by the latest snapshot; reaching the row limit indicates that more may
+    // be available.
     FLastSnapshotProcCount: Integer;
+    // Tick count of the last row-limit expansion request, used to throttle repeated requests while scrolling.
     FLastScrollRequestTick: UInt64;
+    // Original grid window procedure saved before installing the form's scrolling hook; it must be restored
+    // during shutdown.
     FOldGridWndProc: TWndMethod;
+    // Previously applied timer interval, allowing the form to avoid unnecessary interval reconfiguration.
     FLastTimerInterval: Cardinal;
 
     procedure GridWndProcHook(var Message: TMessage);
@@ -209,7 +334,6 @@ type
     procedure WMPaint(var Msg: TWMPaint); message WM_PAINT;
     procedure WMStartTelemetry(var Msg: TMessage); message WM_START_TELEMETRY;
 
-    procedure ApplyDarkTitleBar;
     function ReadNetMBs: Single;
     procedure CollectVisibleAppPids(const AAppPids: TDictionary<Cardinal, Byte>;
       const AProcs: TArray<TProcessSample>);
@@ -223,26 +347,26 @@ type
     procedure OrderProcessesForTree(var AProcs: TArray<TProcessSample>);
     procedure PopulateGroupedGridRows(const ASnap: TTelemetrySnapshot;
       const ATargetCount: Integer);
-    function UpdateAndGetProcessCpu(APid: Cardinal; AKernelNow, AUserNow,
-      ASysDelta: UInt64): Single;
+    function UpdateAndGetProcessCpu(APid: Cardinal;
+      AKernelNow, AUserNow, ASysDelta: UInt64): Single;
     procedure PruneDeadPidsFromPrevTimes;
-    procedure AppendHistory(var AHist: TArray<Single>; AVal: Single; AMaxLen: Integer = 30);
-    procedure AppendTimestamp(ATime: TDateTime; AMaxLen: Integer = 30);
-    procedure SyncChartTimeAxis;
+    procedure AppendHistory(var AHist: TArray<Single>; AVal: Single;
+      AMaxLen: Integer = 30);
     procedure LayoutDashboard;
     procedure EnsureWorkerStarted;
     function CollectSystemTelemetry: TTelemetrySnapshot;
     procedure ApplyTelemetrySnapshot(const ASnap: TTelemetrySnapshot);
     procedure RedrawDirtyControls(ADrawCards, ADrawGrid: Boolean);
     procedure ApplyCardTrend(ACard: TSkCard; const AHistory: TArray<Single>;
-                    const AUnit: string; ANeutralThreshold: Single = 0.05;
-                    APositiveColor: TAlphaColor = $FF6EE7B7;
-                    ANegativeColor: TAlphaColor = $FFF87171;
-                    ANeutralColor: TAlphaColor = $FF94A3B8);
+      const AUnit: string; ANeutralThreshold: Single = 0.05;
+      APositiveColor: TAlphaColor = $FF6EE7B7;
+      ANegativeColor: TAlphaColor = $FFF87171;
+      ANeutralColor: TAlphaColor = $FF94A3B8);
 
     function ExtractPidFromGridRow(ARowIndex: Integer; out APid: Cardinal;
       out AProcName: string): Boolean;
-    function GetProcessDetailsText(APid: Cardinal; const AProcName: string): string;
+    function GetProcessDetailsText(APid: Cardinal;
+      const AProcName: string): string;
     procedure ShowSettingsDialog;
     procedure TerminateSelectedProcess;
 
@@ -265,7 +389,11 @@ implementation
 {$R *.dfm}
 
 const
+  // Number of recent samples retained for compact card trend calculations.
   HistoryCapacity = 30;
+  // Chart sample capacity: approximately six hours at one sample per second, with a small margin.
+  ChartHistoryCapacity = 21602; // 6 hours at one sample per second, plus margin
+  // Initial buffer size for the variable-length IP Helper interface table.
   InitialNetBufSize = 16384;
   MIB_IF_TYPE_LOOPBACK = 24;
   PDH_FMT_DOUBLE = $00000200;
@@ -277,14 +405,15 @@ const
   DWMWA_CAPTION_COLOR = 35;
 
 type
+  // Binary layout of one network-interface row returned by the Windows IP Helper GetIfTable API.
   TMIBIfRow = record
-    wszName: array[0..255] of WideChar;
+    wszName: array [0 .. 255] of WideChar;
     dwIndex: DWORD;
     dwType: DWORD;
     dwMtu: DWORD;
     dwSpeed: DWORD;
     dwPhysAddrLen: DWORD;
-    bPhysAddr: array[0..7] of Byte;
+    bPhysAddr: array [0 .. 7] of Byte;
     dwAdminStatus: DWORD;
     dwOperStatus: DWORD;
     dwLastChange: DWORD;
@@ -301,21 +430,27 @@ type
     dwOutErrors: DWORD;
     dwOutQLen: DWORD;
     dwDescrLen: DWORD;
-    bDescr: array[0..255] of AnsiChar;
+    bDescr: array [0 .. 255] of AnsiChar;
   end;
+
   PMIBIfRow = ^TMIBIfRow;
 
+  // Header and variable-length array layout returned by GetIfTable; table[0] is the first row.
   TMIBIfTable = record
     dwNumEntries: DWORD;
-    table: array[0..0] of TMIBIfRow;
+    table: array [0 .. 0] of TMIBIfRow;
   end;
+
   PMIBIfTable = ^TMIBIfTable;
 
+  // PDH formatted-counter result containing a status code and a floating-point counter value.
   TPdhFmtCounterValueDouble = record
     CStatus: DWORD;
     doubleValue: Double;
   end;
 
+  // Windows PROCESS_MEMORY_COUNTERS_EX-compatible layout extended with private working-set and
+  // shared-commit fields.
   TProcessMemoryCountersEx = record
     cb: DWORD;
     PageFaultCount: DWORD;
@@ -332,51 +467,54 @@ type
     SharedCommitUsage: UInt64;
   end;
 
-function GetIfTable(pIfTable: PMIBIfTable; pdwSize: PULONG; bOrder: BOOL): DWORD;
-  stdcall; external 'iphlpapi.dll' name 'GetIfTable';
+function GetIfTable(pIfTable: PMIBIfTable; pdwSize: PULONG; bOrder: BOOL)
+  : DWORD; stdcall; external 'iphlpapi.dll' name 'GetIfTable';
 
-function GetProcessMemoryInfo(Process: THandle; ppsmemCounters: Pointer; cb: DWORD): BOOL;
-  stdcall; external 'kernel32.dll' name 'K32GetProcessMemoryInfo';
+function GetProcessMemoryInfo(Process: THandle; ppsmemCounters: Pointer;
+  cb: DWORD): BOOL; stdcall;
+  external 'kernel32.dll' name 'K32GetProcessMemoryInfo';
 
 function ConvertSidToStringSidW(Sid: PSID; var StringSid: LPWSTR): BOOL;
   stdcall; external 'advapi32.dll' name 'ConvertSidToStringSidW';
 
 function QueryFullProcessImageNameW(hProcess: THandle; dwFlags: DWORD;
-  lpExeName: LPWSTR; var lpdwSize: DWORD): BOOL;
-  stdcall; external 'kernel32.dll' name 'QueryFullProcessImageNameW';
+  lpExeName: LPWSTR; var lpdwSize: DWORD): BOOL; stdcall;
+  external 'kernel32.dll' name 'QueryFullProcessImageNameW';
 
 function GetFileVersionInfoSizeW(lptstrFilename: PWideChar;
-  var lpdwHandle: DWORD): DWORD;
-  stdcall; external 'version.dll' name 'GetFileVersionInfoSizeW';
+  var lpdwHandle: DWORD): DWORD; stdcall;
+  external 'version.dll' name 'GetFileVersionInfoSizeW';
 
 function GetFileVersionInfoW(lptstrFilename: PWideChar; dwHandle, dwLen: DWORD;
-  lpData: Pointer): BOOL;
-  stdcall; external 'version.dll' name 'GetFileVersionInfoW';
+  lpData: Pointer): BOOL; stdcall;
+  external 'version.dll' name 'GetFileVersionInfoW';
 
 function VerQueryValueW(pBlock: Pointer; lpSubBlock: PWideChar;
-  var lplpBuffer: Pointer; puLen: PUINT): BOOL;
-  stdcall; external 'version.dll' name 'VerQueryValueW';
+  var lplpBuffer: Pointer; puLen: PUINT): BOOL; stdcall;
+  external 'version.dll' name 'VerQueryValueW';
 
-function DwmSetWindowAttribute(hwnd: HWND; dwAttribute: DWORD;
-  pvAttribute: Pointer; cbAttribute: DWORD): HRESULT;
-  stdcall; external 'dwmapi.dll' name 'DwmSetWindowAttribute';
+function DwmSetWindowAttribute(hwnd: hwnd; dwAttribute: DWORD;
+  pvAttribute: Pointer; cbAttribute: DWORD): HRESULT; stdcall;
+  external 'dwmapi.dll' name 'DwmSetWindowAttribute';
 
+// Combines the high and low DWORD parts of a Windows FILETIME value into one 64-bit integer. Keeping the original 100-nanosecond units makes cumulative CPU-time values easy to subtract without losing precision.
 function FileTimeToUInt64(const AFT: TFileTime): UInt64; inline;
 begin
   Result := (UInt64(AFT.dwHighDateTime) shl 32) or UInt64(AFT.dwLowDateTime);
 end;
 
-
+// Opens a process with query-only access and asks Windows for its full executable image path. The returned path is used to inspect version resources and derive a friendly application name.
 function GetProcessImagePathByPid(const APid: Cardinal): string;
 var
   HProc: THandle;
-  Buffer: array[0..MAX_PATH * 4 - 1] of WideChar;
+  Buffer: array [0 .. MAX_PATH * 4 - 1] of WideChar;
   BufferLen: DWORD;
 begin
   Result := '';
   if APid = 0 then
     Exit;
 
+  // Open the process with query-only access; no process modification rights are needed to read its image path.
   HProc := OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, APid);
   if HProc = 0 then
     Exit;
@@ -389,7 +527,7 @@ begin
   end;
 end;
 
-
+// Reads the version-information resource embedded in an executable and returns the requested string field. It checks the language/code-page translations advertised by the file, then tries the user's language and English as fallbacks.
 function GetVersionResourceString(const AFileName, AValueName: string): string;
 var
   Dummy: DWORD;
@@ -403,6 +541,7 @@ var
   QueryPath: string;
   I, TranslationCount: Integer;
 
+// Builds the version-resource lookup path for one language/code-page pair and extracts the requested string when that translation exists.
   function TryQuery(const ALangId, ACodePage: Word): Boolean;
   begin
     Result := False;
@@ -413,8 +552,7 @@ var
     ValuePtr := nil;
     ValueLen := 0;
 
-    if VerQueryValueW(@Buffer[0], PWideChar(QueryPath),
-      ValuePtr, @ValueLen) and
+    if VerQueryValueW(@Buffer[0], PWideChar(QueryPath), ValuePtr, @ValueLen) and
       (ValuePtr <> nil) and (ValueLen > 1) then
     begin
       Result := True;
@@ -434,26 +572,23 @@ begin
 
   SetLength(Buffer, InfoSize);
 
-  if not GetFileVersionInfoW(PWideChar(AFileName), 0,
-    InfoSize, @Buffer[0]) then
+  if not GetFileVersionInfoW(PWideChar(AFileName), 0, InfoSize, @Buffer[0]) then
     Exit;
 
   TranslationPtr := nil;
   TranslationLen := 0;
 
-  if VerQueryValueW(@Buffer[0], '\VarFileInfo\Translation',
-    TranslationPtr, @TranslationLen) and
-    (TranslationPtr <> nil) then
+  if VerQueryValueW(@Buffer[0], '\VarFileInfo\Translation', TranslationPtr,
+    @TranslationLen) and (TranslationPtr <> nil) then
   begin
     TranslationCount := TranslationLen div SizeOf(DWORD);
 
     for I := 0 to TranslationCount - 1 do
     begin
-      LangId := PWord(NativeUInt(TranslationPtr) +
-        I * SizeOf(DWORD))^;
+      LangId := PWord(NativeUInt(TranslationPtr) + I * SizeOf(DWORD))^;
 
-      CodePage := PWord(NativeUInt(TranslationPtr) +
-        I * SizeOf(DWORD) + SizeOf(Word))^;
+      CodePage := PWord(NativeUInt(TranslationPtr) + I * SizeOf(DWORD) +
+        SizeOf(Word))^;
 
       if TryQuery(LangId, CodePage) then
         Exit;
@@ -468,12 +603,12 @@ begin
   TryQuery($0409, $04B0);
 end;
 
-
+// Derives a user-facing application label from the executable's version resources, preferring FileDescription and then ProductName. Known applications can receive an explicit display name, while the executable name is used when metadata is missing.
 function GetApplicationDisplayName(const APid: Cardinal;
   const AFallbackName: string): string;
 var
   ImagePath: string;
-  pid:cardinal;
+  Pid: Cardinal;
 begin
   // Prefer a stable, user-facing name for well-known Windows applications.
   // Version resources are not reliable as display names: ProductName may
@@ -482,10 +617,12 @@ begin
     Exit('Task Manager');
 
   Result := '';
-  if aPid = 18224 then
-    Pid:=APid;
-  result:=inttostr(pid);
-  result:='';
+  /////// TEST
+  if APid = 18224 then
+    Pid := APid;
+  Result := inttostr(Pid);
+  /////////
+  Result := '';
   ImagePath := GetProcessImagePathByPid(APid);
   if ImagePath <> '' then
   begin
@@ -507,21 +644,19 @@ begin
     if Result = '' then
       Result := AFallbackName;
   end;
-  if containstext(Result, 'opera')  then
-    result:=result;
+  if containstext(Result, 'opera') then
+    Result := Result;
 
   // Remove trailing separators and whitespace from version-resource text.
-  while (Result <> '') and
-    ((Result[Length(Result)] = '\') or
-     (Result[Length(Result)] = '/') or
-     (Result[Length(Result)] = ' ') or
-     (Result[Length(Result)] = #9) or
-     (Result[Length(Result)] = #10) or
-     (Result[Length(Result)] = #13)) do
+  while (Result <> '') and ((Result[Length(Result)] = '\') or
+    (Result[Length(Result)] = '/') or (Result[Length(Result)] = ' ') or
+    (Result[Length(Result)] = #9) or (Result[Length(Result)] = #10) or
+    (Result[Length(Result)] = #13)) do
     Delete(Result, Length(Result), 1);
   Result := Trim(Result);
 end;
 
+// Converts a Windows FILETIME timestamp into a local Delphi TDateTime value. It first applies the local time-zone conversion and falls back to the original FILETIME if that conversion fails.
 function FileTimeToLocalDateTime(const AFT: TFileTime): TDateTime;
 var
   LocalFT: TFileTime;
@@ -537,6 +672,7 @@ begin
   Result := SystemTimeToDateTime(SysTime);
 end;
 
+// Validates a Windows security identifier and converts it to its canonical string representation. The string is suitable as a dictionary key for caching account-name lookups.
 function SidToCacheKey(const ASid: PSID): string;
 var
   StrSid: LPWSTR;
@@ -559,7 +695,8 @@ end;
 // EnumWindows callback: mark PIDs that own a visible top-level window
 // with a non-empty title. No owner / toolwindow filters, so apps that
 // use tool windows or tray windows are still captured.
-function EnumAppWindowProc(AWnd: HWND; ALParam: LPARAM): BOOL; stdcall;
+// Callback used by EnumWindows to collect process IDs that own visible, titled top-level windows. It excludes child windows, owned popups, and tool windows so those do not become independent application roots.
+function EnumAppWindowProc(AWnd: hwnd; ALParam: LPARAM): BOOL; stdcall;
 var
   AppPids: TDictionary<Cardinal, Byte>;
   Pid: DWORD;
@@ -597,7 +734,11 @@ end;
   TTelemetryWorkerThread
   ============================================================ }
 
-constructor TTelemetryWorkerThread.Create(AOwner: TMainForm; AIntervalMs: Cardinal);
+  // Creates the background telemetry worker in a suspended state, stores the owning form and sampling
+  // interval, creates the wake-up event, and initializes the optional Performance Data Helper (PDH)
+  // counters before the thread is started.
+constructor TTelemetryWorkerThread.Create(AOwner: TMainForm;
+  AIntervalMs: Cardinal);
 begin
   inherited Create(True);
   FreeOnTerminate := False;
@@ -608,6 +749,8 @@ begin
   InitPdh;
 end;
 
+  // Signals the worker's wait event so it can wake during shutdown, allows the thread destructor to
+  // complete its termination handling, then releases PDH resources and the event object.
 destructor TTelemetryWorkerThread.Destroy;
 begin
   if FWakeEvent <> nil then
@@ -625,35 +768,45 @@ begin
   FPdhDiskActiveCounter := 0;
   FPdhLatencyCounter := 0;
 
+  // Load PDH at runtime so the application can still start on systems where the library or counters are
+  // unavailable.
   FPdhDll := LoadLibrary('pdh.dll');
   if FPdhDll = 0 then
     Exit;
 
+  // Resolve each exported function before calling it; a missing entry point makes PDH sampling unavailable.
   @FPdhOpenQuery := GetProcAddress(FPdhDll, 'PdhOpenQueryW');
   @FPdhAddEnglishCounter := GetProcAddress(FPdhDll, 'PdhAddEnglishCounterW');
   @FPdhCollectQueryData := GetProcAddress(FPdhDll, 'PdhCollectQueryData');
-  @FPdhGetFormattedCounterValue := GetProcAddress(FPdhDll, 'PdhGetFormattedCounterValue');
+  @FPdhGetFormattedCounterValue := GetProcAddress(FPdhDll,
+    'PdhGetFormattedCounterValue');
   @FPdhCloseQuery := GetProcAddress(FPdhDll, 'PdhCloseQuery');
 
-  if not (Assigned(FPdhOpenQuery) and Assigned(FPdhAddEnglishCounter) and
-    Assigned(FPdhCollectQueryData) and Assigned(FPdhGetFormattedCounterValue) and
-    Assigned(FPdhCloseQuery)) then
+  if not(Assigned(FPdhOpenQuery) and Assigned(FPdhAddEnglishCounter) and
+    Assigned(FPdhCollectQueryData) and Assigned(FPdhGetFormattedCounterValue)
+    and Assigned(FPdhCloseQuery)) then
   begin
     ClosePdh;
     Exit;
   end;
 
+  // Open a query container that will hold all registered disk counters.
   if FPdhOpenQuery(nil, 0, FPdhQuery) <> ERROR_SUCCESS then
   begin
     ClosePdh;
     Exit;
   end;
 
-  FPdhAddEnglishCounter(FPdhQuery, '\PhysicalDisk(_Total)\Disk Bytes/sec', 0, FPdhDiskBytesCounter);
-  FPdhAddEnglishCounter(FPdhQuery, '\PhysicalDisk(_Total)\% Disk Time', 0, FPdhDiskActiveCounter);
-  FPdhAddEnglishCounter(FPdhQuery, '\PhysicalDisk(_Total)\Avg. Disk sec/Transfer', 0, FPdhLatencyCounter);
+  FPdhAddEnglishCounter(FPdhQuery, '\PhysicalDisk(_Total)\Disk Bytes/sec', 0,
+    FPdhDiskBytesCounter);
+  FPdhAddEnglishCounter(FPdhQuery, '\PhysicalDisk(_Total)\% Disk Time', 0,
+    FPdhDiskActiveCounter);
+  FPdhAddEnglishCounter(FPdhQuery,
+    '\PhysicalDisk(_Total)\Avg. Disk sec/Transfer', 0, FPdhLatencyCounter);
 
-  if (FPdhDiskBytesCounter <> 0) or (FPdhDiskActiveCounter <> 0) or (FPdhLatencyCounter <> 0) then
+  // PDH is considered usable when at least one of the requested counters was successfully created.
+  if (FPdhDiskBytesCounter <> 0) or (FPdhDiskActiveCounter <> 0) or
+    (FPdhLatencyCounter <> 0) then
   begin
     FPdhCollectQueryData(FPdhQuery);
     FPdhReady := True;
@@ -679,6 +832,9 @@ begin
   end;
 end;
 
+  // Collects the current PDH query sample and converts the three disk counters into application units:
+  // MB/s, percentage active time, and milliseconds of latency. Each output is initialized to zero so failed
+  // or unavailable counters do not leave old values in the snapshot.
 procedure TTelemetryWorkerThread.ReadDiskCounters(out ADiskMBs, ADiskActivePct,
   ALatencyMs: Single);
 var
@@ -689,9 +845,11 @@ begin
   ADiskActivePct := 0.0;
   ALatencyMs := 0.0;
 
+  // Return the initialized zero values when PDH could not be prepared.
   if not FPdhReady or (FPdhQuery = 0) then
     Exit;
 
+  // Refresh the query before reading formatted counter values.
   if FPdhCollectQueryData(FPdhQuery) <> ERROR_SUCCESS then
     Exit;
 
@@ -699,7 +857,9 @@ begin
   begin
     ZeroMemory(@FmtVal, SizeOf(FmtVal));
     if (FPdhGetFormattedCounterValue(FPdhDiskBytesCounter, PDH_FMT_DOUBLE,
-      @CounterType, @FmtVal) = ERROR_SUCCESS) and (FmtVal.CStatus = ERROR_SUCCESS) then
+      @CounterType, @FmtVal) = ERROR_SUCCESS) and
+      (FmtVal.CStatus = ERROR_SUCCESS) then
+      // PDH reports bytes per second; convert to megabytes per second and reject negative readings.
       ADiskMBs := Max(0.0, Single(FmtVal.doubleValue / (1024.0 * 1024.0)));
   end;
 
@@ -707,7 +867,9 @@ begin
   begin
     ZeroMemory(@FmtVal, SizeOf(FmtVal));
     if (FPdhGetFormattedCounterValue(FPdhDiskActiveCounter, PDH_FMT_DOUBLE,
-      @CounterType, @FmtVal) = ERROR_SUCCESS) and (FmtVal.CStatus = ERROR_SUCCESS) then
+      @CounterType, @FmtVal) = ERROR_SUCCESS) and
+      (FmtVal.CStatus = ERROR_SUCCESS) then
+      // Clamp the reported active time to the valid percentage range.
       ADiskActivePct := EnsureRange(Single(FmtVal.doubleValue), 0.0, 100.0);
   end;
 
@@ -715,8 +877,11 @@ begin
   begin
     ZeroMemory(@FmtVal, SizeOf(FmtVal));
     if (FPdhGetFormattedCounterValue(FPdhLatencyCounter, PDH_FMT_DOUBLE,
-      @CounterType, @FmtVal) = ERROR_SUCCESS) and (FmtVal.CStatus = ERROR_SUCCESS) then
-      ALatencyMs := EnsureRange(Single(FmtVal.doubleValue * 1000.0), 0.0, 9999.0);
+      @CounterType, @FmtVal) = ERROR_SUCCESS) and
+      (FmtVal.CStatus = ERROR_SUCCESS) then
+      // The PDH average transfer time is in seconds; convert it to milliseconds for display.
+      ALatencyMs := EnsureRange(Single(FmtVal.doubleValue * 1000.0),
+        0.0, 9999.0);
   end;
 end;
 
@@ -745,6 +910,8 @@ begin
     FWakeEvent.SetEvent;
 end;
 
+  // Changes the worker sampling interval while synchronizing access to the shared value. The minimum
+  // interval prevents excessively frequent system sampling.
 procedure TTelemetryWorkerThread.SetIntervalMs(AIntervalMs: Cardinal);
 begin
   if (FOwner <> nil) and (FOwner.FCritSec <> nil) then
@@ -768,6 +935,7 @@ var
   CurInterval: Cardinal;
   QueueProc: TThreadProcedure;
 begin
+  // Keep sampling until the thread receives a termination request.
   while not Terminated do
   begin
     if (FOwner <> nil) and (FOwner.FCritSec <> nil) then
@@ -822,6 +990,7 @@ begin
       Break;
 
     try
+      // Collect the system/process snapshot on this worker thread; no visual controls are accessed here.
       Snap := FOwner.CollectSystemTelemetry;
       ReadDiskCounters(Snap.DiskMBs, Snap.DiskActivePct, Snap.DiskLatencyMs);
       if Terminated or FOwner.FDestroying then
@@ -830,12 +999,13 @@ begin
       // Assign the anonymous method to a local TThreadProcedure
       // variable first; this avoids the E2250 overload ambiguity
       // on TThread.Queue.
-      QueueProc :=
-        procedure
+      QueueProc := procedure
         begin
-          if (FOwner <> nil) and (not FOwner.FDestroying) and (not Terminated) then
+          if (FOwner <> nil) and (not FOwner.FDestroying) and (not Terminated)
+          then
             FOwner.ApplyTelemetrySnapshot(Snap);
         end;
+      // Marshal snapshot application to the main VCL thread, where control updates are thread-safe.
       TThread.Queue(nil, QueueProc);
     except
     end;
@@ -846,6 +1016,8 @@ end;
   TMainForm
   ============================================================ }
 
+  // Calls the grid's original window procedure first so normal VCL and control processing is preserved,
+  // then checks whether scrolling should extend the number of process rows currently requested.
 procedure TMainForm.GridWndProcHook(var Message: TMessage);
 begin
   if Assigned(FOldGridWndProc) then
@@ -866,11 +1038,14 @@ begin
   if FDestroying or (Grid = nil) or (Grid.Height <= 0) then
     Exit;
 
+  // Estimate the full content height from the current row count and approximate row height.
   RowCountApprox := Grid.Rows.Count * 38.0;
   ViewH := Max(40.0, Grid.Height - 36.0);
   if RowCountApprox <= ViewH then
     Exit;
 
+  // Trigger another page while roughly six rows remain below the viewport, rather than waiting until the
+  // absolute end.
   NearBottomThreshold := Max(120.0, RowCountApprox - ViewH - (38.0 * 6.0));
   if Grid.ScrollY >= NearBottomThreshold then
   begin
@@ -890,9 +1065,11 @@ begin
       CurLastCount := FLastSnapshotProcCount;
     end;
 
+    // Expand only when the current snapshot filled its requested limit and the global cap has not been reached.
     if (CurLimit < MaxProcessRowsCap) and (CurLastCount >= CurLimit) then
     begin
       NowTick := GetTickCount64;
+      // Throttle expansion requests so rapid wheel events do not queue repeated snapshots.
       if (NowTick - FLastScrollRequestTick) >= 350 then
       begin
         FLastScrollRequestTick := NowTick;
@@ -900,14 +1077,17 @@ begin
         begin
           FCritSec.Enter;
           try
-            FProcessRowLimit := Min(MaxProcessRowsCap, FProcessRowLimit + ProcessRowsPageStep);
+            FProcessRowLimit := Min(MaxProcessRowsCap,
+              FProcessRowLimit + ProcessRowsPageStep);
           finally
             FCritSec.Leave;
           end;
         end
         else
-          FProcessRowLimit := Min(MaxProcessRowsCap, FProcessRowLimit + ProcessRowsPageStep);
+          FProcessRowLimit := Min(MaxProcessRowsCap,
+            FProcessRowLimit + ProcessRowsPageStep);
 
+        // The row set will grow, so the next snapshot must rebuild the grid rather than update cells in place.
         FForceGridRedrawNext := True;
         if FWorker <> nil then
           FWorker.TriggerNow;
@@ -916,12 +1096,16 @@ begin
   end;
 end;
 
+  // Marks the form as being interactively moved or resized. Snapshot application can use this state to
+  // avoid expensive layout and grid updates while Windows is continuously resizing the window.
 procedure TMainForm.WMEnterSizeMove(var Msg: TMessage);
 begin
   FIsMovingOrSizing := True;
   inherited;
 end;
 
+  // Clears the interactive sizing state and applies the latest deferred snapshot, if one arrived while
+  // resizing. If no snapshot is pending, it performs the required deferred redraw.
 procedure TMainForm.WMExitSizeMove(var Msg: TMessage);
 begin
   inherited;
@@ -935,26 +1119,42 @@ begin
     RedrawDirtyControls(True, FForceGridRedrawNext);
 end;
 
+  // Handles the form's first real paint. After the initial VCL paint completes, it explicitly redraws the
+  // custom Skia controls and posts a private message to start telemetry outside the paint handler.
 procedure TMainForm.WMPaint(var Msg: TWMPaint);
 begin
   inherited;
-  if (not FFirstPaintDone) and (not FDestroying) and (not (csDesigning in ComponentState)) then
+  if (not FFirstPaintDone) and (not FDestroying) and
+    (not(csDesigning in ComponentState)) then
   begin
     FFirstPaintDone := True;
-    if CardCpu <> nil then CardCpu.Redraw;
-    if CardMem <> nil then CardMem.Redraw;
-    if CardDisk <> nil then CardDisk.Redraw;
-    if CardNet <> nil then CardNet.Redraw;
-    if Chart <> nil then Chart.Redraw;
-    if ProgCpu <> nil then ProgCpu.Redraw;
-    if ProgMem <> nil then ProgMem.Redraw;
-    if ProgDisk <> nil then ProgDisk.Redraw;
-    if Grid <> nil then Grid.Redraw;
-    if BrandBox <> nil then BrandBox.Redraw;
+    if CardCpu <> nil then
+      CardCpu.Redraw;
+    if CardMem <> nil then
+      CardMem.Redraw;
+    if CardDisk <> nil then
+      CardDisk.Redraw;
+    if CardNet <> nil then
+      CardNet.Redraw;
+    if Chart <> nil then
+      Chart.Redraw;
+    if ProgCpu <> nil then
+      ProgCpu.Redraw;
+    if ProgMem <> nil then
+      ProgMem.Redraw;
+    if ProgDisk <> nil then
+      ProgDisk.Redraw;
+    if Grid <> nil then
+      Grid.Redraw;
+    if BrandBox <> nil then
+      BrandBox.Redraw;
+    // Defer worker startup until after the current paint message has completed.
     PostMessage(Handle, WM_START_TELEMETRY, 0, 0);
   end;
 end;
 
+  // Receives the deferred startup message and starts the telemetry worker only after the form has completed
+  // its first paint.
 procedure TMainForm.WMStartTelemetry(var Msg: TMessage);
 begin
   EnsureWorkerStarted;
@@ -967,46 +1167,21 @@ begin
   if FDestroying or FWorkerStarted or (csDesigning in ComponentState) then
     Exit;
 
-  IntervalMs := 1500;
+  IntervalMs := 1000;
   if Timer <> nil then
   begin
-    if Timer.Interval < 1500 then
-      Timer.Interval := 1500;
+    if Timer.Interval < 1000 then
+      Timer.Interval := 1000;
     IntervalMs := Timer.Interval;
   end;
 
+  // Create the worker suspended; Start below begins its sampling loop.
   FWorker := TTelemetryWorkerThread.Create(Self, IntervalMs);
   FWorkerStarted := True;
   FWorker.Start;
 
   if Timer <> nil then
     Timer.Enabled := True;
-end;
-
-procedure TMainForm.ApplyDarkTitleBar;
-var
-  UseDark: BOOL;
-  CaptionColor: DWORD;
-  Color: TAlphaColor;
-begin
-  if csDesigning in ComponentState then
-    Exit;
-
-  UseDark := True;
-  if DwmSetWindowAttribute(Handle, DWMWA_USE_IMMERSIVE_DARK_MODE,
-    @UseDark, SizeOf(UseDark)) <> S_OK then
-  begin
-    DwmSetWindowAttribute(Handle, DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1,
-      @UseDark, SizeOf(UseDark));
-  end;
-
-  Color := $FF161B26;
-  CaptionColor :=
-    (DWORD((Color shr 16) and $FF)) or
-    (DWORD((Color shr 8)  and $FF) shl 8) or
-    (DWORD(Color and $FF)         shl 16);
-  DwmSetWindowAttribute(Handle, DWMWA_CAPTION_COLOR,
-    @CaptionColor, SizeOf(CaptionColor));
 end;
 
 function TMainForm.ReadNetMBs: Single;
@@ -1026,7 +1201,9 @@ begin
 
   TableSize := ULONG(Length(FNetBuf));
   IfTable := PMIBIfTable(@FNetBuf[0]);
+  // Ask IP Helper for the interface table; the first call may report the required buffer size.
   Ret := GetIfTable(IfTable, @TableSize, False);
+  // Resize the reusable buffer and retry when the operating system reports that it is too small.
   if Ret = ERROR_INSUFFICIENT_BUFFER then
   begin
     SetLength(FNetBuf, Integer(TableSize) + SizeOf(TMIBIfRow));
@@ -1040,7 +1217,8 @@ begin
   if Integer(TableSize) > Length(FNetBuf) then
     Exit;
 
-  MaxEntries := (Length(FNetBuf) - Integer(SizeOf(DWORD))) div Integer(SizeOf(TMIBIfRow));
+  MaxEntries := (Length(FNetBuf) - Integer(SizeOf(DWORD)))
+    div Integer(SizeOf(TMIBIfRow));
   if MaxEntries <= 0 then
     Exit;
 
@@ -1050,13 +1228,16 @@ begin
 
   TotalBytes := 0;
   RowPtr := @IfTable^.table[0];
+  // Sum inbound and outbound traffic across physical/logical adapters, excluding loopback traffic.
   for I := 0 to EntryCount - 1 do
   begin
     if RowPtr^.dwType <> MIB_IF_TYPE_LOOPBACK then
-      TotalBytes := TotalBytes + UInt64(RowPtr^.dwInOctets) + UInt64(RowPtr^.dwOutOctets);
+      TotalBytes := TotalBytes + UInt64(RowPtr^.dwInOctets) +
+        UInt64(RowPtr^.dwOutOctets);
     Inc(RowPtr);
   end;
 
+  // The first successful read establishes a byte counter baseline; a rate cannot be calculated yet.
   if not FHasPrevNet then
   begin
     FPrevNetBytes := TotalBytes;
@@ -1069,6 +1250,7 @@ begin
   ElapsedSec := FNetTimer.Elapsed.TotalSeconds;
   FNetTimer := TStopwatch.StartNew;
 
+  // Calculate a rate only for a meaningful elapsed interval and a non-decreasing cumulative byte counter.
   if (ElapsedSec > 0.05) and (TotalBytes >= FPrevNetBytes) then
   begin
     DeltaBytes := TotalBytes - FPrevNetBytes;
@@ -1078,31 +1260,37 @@ begin
   FPrevNetBytes := TotalBytes;
 end;
 
+  // Normalizes an account name and recognizes the built-in Windows service identities. This classification
+  // helps distinguish operating-system processes from ordinary user applications.
 function TMainForm.IsSystemServiceAccount(const AUser: string): Boolean;
 var
   U: string;
 begin
+  // Normalize spacing and case so built-in account names can be compared consistently.
   U := UpperCase(Trim(AUser));
-  Result := (U = 'SYSTEM') or (U = 'LOCAL SERVICE') or (U = 'NETWORK SERVICE') or
-    (U = 'NT AUTHORITY\SYSTEM') or (U = 'NT AUTHORITY\LOCAL SERVICE') or
+  Result := (U = 'SYSTEM') or (U = 'LOCAL SERVICE') or (U = 'NETWORK SERVICE')
+    or (U = 'NT AUTHORITY\SYSTEM') or (U = 'NT AUTHORITY\LOCAL SERVICE') or
     (U = 'NT AUTHORITY\NETWORK SERVICE');
 end;
 
+  // Checks a normalized executable name against a list of Windows helper processes that may have windows or
+  // processes but should not be presented as independent user applications.
 function TMainForm.IsNonAppUtilityExe(const AProcName: string): Boolean;
 var
   N: string;
 begin
+  // Normalize the executable name before checking the helper-process exclusion list.
   N := LowerCase(Trim(AProcName));
-  Result := (N = 'acpowernotification.exe') or
-    (N = 'asusosd.exe') or
-    (N = 'conhost.exe') or (N = 'openconsole.exe') or
-    (N = 'dllhost.exe') or (N = 'rundll32.exe') or (N = 'werfault.exe') or
-    (N = 'wermgr.exe') or (N = 'backgroundtaskhost.exe') or
-    (N = 'runtimebroker.exe') or (N = 'applicationframehost.exe') or
-    (N = 'systemsettings.exe') or
+  Result := (N = 'acpowernotification.exe') or (N = 'asusosd.exe') or
+    (N = 'conhost.exe') or (N = 'openconsole.exe') or (N = 'dllhost.exe') or
+    (N = 'rundll32.exe') or (N = 'werfault.exe') or (N = 'wermgr.exe') or
+    (N = 'backgroundtaskhost.exe') or (N = 'runtimebroker.exe') or
+    (N = 'applicationframehost.exe') or (N = 'systemsettings.exe') or
     (N = 'systemsettingshost.exe');
 end;
 
+  // Finds a process sample by PID in the supplied array. Returning -1 when no match is found lets callers
+  // distinguish a missing parent or process without relying on array position assumptions.
 function FindProcIdx(const AProcs: TArray<TProcessSample>;
   APid: Cardinal): Integer;
 var
@@ -1115,16 +1303,19 @@ begin
 end;
 
 // Build the app PID set:
-//   1. Processes that own a visible top-level window.
-//   2. Their direct children ONLY when the child has the SAME
-//      executable name as the parent (browser renderers, Delphi
-//      helpers, etc.).
+// 1. Processes that own a visible top-level window.
+// 2. Their direct children ONLY when the child has the SAME
+// executable name as the parent (browser renderers, Delphi
+// helpers, etc.).
 // The Windows shell (explorer.exe) and system utilities are never
 // treated as Apps so their many background children are not pulled
 // into the Apps category.
 
-procedure TMainForm.CollectVisibleAppPids(const AAppPids: TDictionary<Cardinal, Byte>;
-  const AProcs: TArray<TProcessSample>);
+  // Builds the set of process IDs that belong to visible application windows. It enumerates top-level
+  // windows and associates their owning processes with the process snapshot so application grouping
+  // reflects actual visible windows.
+procedure TMainForm.CollectVisibleAppPids(const AAppPids
+  : TDictionary<Cardinal, Byte>; const AProcs: TArray<TProcessSample>);
 var
   MyPid: Cardinal;
   AddedNew: Boolean;
@@ -1137,7 +1328,10 @@ begin
   AAppPids.Clear;
   if FVisibleAppRootPids <> nil then
     FVisibleAppRootPids.Clear;
+  // Start with processes that own top-level windows; later passes remove utility hosts and add eligible
+  // descendants.
   EnumWindows(@EnumAppWindowProc, LPARAM(AAppPids));
+  // Exclude this dashboard itself so it is never listed as one of the monitored applications.
   MyPid := Cardinal(GetCurrentProcessId);
   AAppPids.Remove(MyPid);
 
@@ -1146,8 +1340,8 @@ begin
   // descendants; otherwise their child processes would be promoted to Apps.
   for I := 0 to High(AProcs) do
     if SameText(AProcs[I].Name, 'explorer.exe') or
-       SameText(AProcs[I].Name, 'ApplicationFrameHost.exe') or
-       IsNonAppUtilityExe(AProcs[I].Name) then
+      SameText(AProcs[I].Name, 'ApplicationFrameHost.exe') or
+      IsNonAppUtilityExe(AProcs[I].Name) then
       AAppPids.Remove(AProcs[I].Pid);
 
   // Preserve the actual window-owning processes separately. AAppPids is
@@ -1157,6 +1351,8 @@ begin
       if AAppPids.ContainsKey(AProcs[I].Pid) then
         FVisibleAppRootPids.AddOrSetValue(AProcs[I].Pid, 1);
 
+  // Repeat until a full pass adds no new descendants; this propagates application membership through
+  // multiple tree levels.
   repeat
     AddedNew := False;
     for I := 0 to High(AProcs) do
@@ -1164,8 +1360,8 @@ begin
       if (AProcs[I].Pid <= 4) or (AProcs[I].Pid = MyPid) then
         Continue;
       if IsNonAppUtilityExe(AProcs[I].Name) or
-         SameText(AProcs[I].Name, 'Taskmgr.exe') or
-         IsSystemServiceAccount(AProcs[I].User) then
+        SameText(AProcs[I].Name, 'Taskmgr.exe') or
+        IsSystemServiceAccount(AProcs[I].User) then
         Continue;
       if AAppPids.ContainsKey(AProcs[I].Pid) then
         Continue;
@@ -1176,6 +1372,7 @@ begin
       MatchesAncestor := False;
       CurIdx := I;
       Depth := 0;
+      // Walk toward the root with a depth limit to avoid malformed or cyclic parent chains.
       while (Depth < 64) and (CurIdx >= 0) do
       begin
         ParIdx := FindProcIdx(AProcs, AProcs[CurIdx].ParentPid);
@@ -1187,7 +1384,7 @@ begin
           // applications. Only chrome.exe descendants belong to the Chrome
           // app group; do not absorb every process below the browser root.
           if SameText(AProcs[ParIdx].Name, 'chrome.exe') and
-             not SameText(AProcs[I].Name, 'chrome.exe') then
+            not SameText(AProcs[I].Name, 'chrome.exe') then
             Break;
 
           MatchesAncestor := True;
@@ -1206,6 +1403,9 @@ begin
   until not AddedNew;
 end;
 
+  // Assigns a process to the Apps, Background, or System category using its relationship to discovered
+  // application roots and its user/account context. This classification drives the grouped grid
+  // presentation.
 function TMainForm.ClassifyProcess(const APid: Cardinal; const AUser: string;
   const AAppPids: TDictionary<Cardinal, Byte>): TProcessCategory;
 var
@@ -1214,9 +1414,10 @@ begin
   if APid <= 4 then
     Exit(pcSystem);
 
+  // Normalize the account string before testing the well-known service identities.
   UpperUser := UpperCase(Trim(AUser));
   if (UpperUser = 'SYSTEM') or (UpperUser = 'LOCAL SERVICE') or
-     (UpperUser = 'NETWORK SERVICE') then
+    (UpperUser = 'NETWORK SERVICE') then
     Exit(pcSystem);
 
   if (AAppPids <> nil) and AAppPids.ContainsKey(APid) then
@@ -1225,17 +1426,20 @@ begin
   Result := pcBackgrounds;
 end;
 
+  // Resolves the account associated with a process and returns a compact display name. SID-based caching
+  // avoids repeating token and account lookups for processes owned by the same identity.
 function TMainForm.GetShortProcessUser(const APid: Cardinal): string;
 var
   HProc, HToken: THandle;
   BufSize: DWORD;
   TokenUserPtr: PTokenUser;
-  NameBuf, DomainBuf: array[0..255] of WideChar;
+  NameBuf, DomainBuf: array [0 .. 255] of WideChar;
   NameLen, DomainLen: DWORD;
   SidUse: SID_NAME_USE;
   SidKey, CachedName: string;
 begin
-  if (FPidUserFallbackCache <> nil) and FPidUserFallbackCache.TryGetValue(APid, Result) then
+  if (FPidUserFallbackCache <> nil) and FPidUserFallbackCache.TryGetValue(APid,
+    Result) then
     Exit;
 
   if APid <= 4 then
@@ -1252,23 +1456,27 @@ begin
     Exit;
 
   try
-    if not OpenProcessToken(HProc, TOKEN_QUERY_ACCESS, HToken) then
+    // Request token-query access so the process owner's SID can be read from its security token.
+      if not OpenProcessToken(HProc, TOKEN_QUERY_ACCESS, HToken) then
       Exit;
 
     try
       BufSize := 0;
+      // First call obtains the required buffer size; the second call below retrieves the actual token user SID.
       GetTokenInformation(HToken, TokenUser, nil, 0, BufSize);
       if (BufSize = 0) or (GetLastError <> ERROR_INSUFFICIENT_BUFFER) then
         Exit;
 
       GetMem(TokenUserPtr, BufSize);
       try
-        if not GetTokenInformation(HToken, TokenUser, TokenUserPtr, BufSize, BufSize) then
+        if not GetTokenInformation(HToken, TokenUser, TokenUserPtr, BufSize,
+          BufSize) then
           Exit;
 
+        // Use the SID as a stable cache key because different PIDs can belong to the same account.
         SidKey := SidToCacheKey(TokenUserPtr^.User.Sid);
         if (SidKey <> '') and (FUserCacheBySid <> nil) and
-           FUserCacheBySid.TryGetValue(SidKey, CachedName) then
+          FUserCacheBySid.TryGetValue(SidKey, CachedName) then
         begin
           Result := CachedName;
           if FPidUserFallbackCache <> nil then
@@ -1279,6 +1487,7 @@ begin
         NameLen := Length(NameBuf);
         DomainLen := Length(DomainBuf);
         SidUse := SidTypeUnknown;
+        // Resolve the SID into a readable account name only when it is not already cached.
         if LookupAccountSidW(nil, TokenUserPtr^.User.Sid, NameBuf, NameLen,
           DomainBuf, DomainLen, SidUse) then
         begin
@@ -1299,6 +1508,8 @@ begin
   end;
 end;
 
+  // Chooses the semantic icon used by the process grid from the executable name, account, and process
+  // category. The icon is a presentation hint and does not change process classification or execution.
 function TMainForm.GetProcessIconKind(const AProcName, AUser: string;
   ACategory: TProcessCategory): TSkGridIconKind;
 begin
@@ -1311,7 +1522,8 @@ begin
   Result := gikNone;
 end;
 
-
+  // Reorders process samples so parent processes appear before their descendants and the grid can build a
+  // coherent process tree. Processes whose parent is absent are retained as roots rather than discarded.
 procedure TMainForm.OrderProcessesForTree(var AProcs: TArray<TProcessSample>);
 var
   N, I, PlacedCount: Integer;
@@ -1325,6 +1537,8 @@ begin
   if N <= 1 then
     Exit;
 
+  // Build a PID-to-category lookup so each process can determine whether its parent belongs to the same
+  // grid group.
   PidCategoryMap := TDictionary<Cardinal, TProcessCategory>.Create;
   try
     for I := 0 to N - 1 do
@@ -1339,6 +1553,7 @@ begin
     begin
       if Placed[I] then
         Continue;
+      // Identify category roots first; their descendants can then follow them in the resulting order.
       HasSameCatParent := (AProcs[I].ParentPid <> AProcs[I].Pid) and
         PidCategoryMap.TryGetValue(AProcs[I].ParentPid, ParentCat) and
         (ParentCat = AProcs[I].Category);
@@ -1358,12 +1573,16 @@ begin
         Placed[I] := True;
       end;
 
+    // Replace the input array only after the ordered copy has been fully constructed.
     AProcs := Ordered;
   finally
     PidCategoryMap.Free;
   end;
 end;
 
+  // Enumerates system processes, reads their metadata and resource usage, classifies them, and fills the
+  // snapshot's process array up to the requested row cap. It also calculates per-process CPU from
+  // cumulative process times and the system CPU delta.
 procedure TMainForm.PopulateProcessesSnapshot(var ASnap: TTelemetrySnapshot;
   const ARowCap, ASysDelta: Integer; const AValidCpuSample: Boolean);
 var
@@ -1381,6 +1600,7 @@ begin
   if FSeenPids <> nil then
     FSeenPids.Clear;
 
+  // Take a Tool Help snapshot of the current process table; its handle owns the enumeration view used below.
   SnapHandle := CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
   if SnapHandle = INVALID_HANDLE_VALUE then
   begin
@@ -1391,12 +1611,14 @@ begin
 
   try
     ProcEntry.dwSize := SizeOf(ProcEntry);
+    // Begin enumerating process entries and continue until the snapshot has no further records.
     if Process32First(SnapHandle, ProcEntry) then
     begin
       repeat
         if TotalFound >= Length(AllProcs) then
           SetLength(AllProcs, Length(AllProcs) * 2);
 
+        // Resolve the process owner once and store it with the sample for later classification and display.
         UserName := GetShortProcessUser(ProcEntry.th32ProcessID);
         AllProcs[TotalFound].Name := string(ProcEntry.szExeFile);
         AllProcs[TotalFound].Pid := ProcEntry.th32ProcessID;
@@ -1414,24 +1636,29 @@ begin
 
         if ProcEntry.th32ProcessID > 4 then
         begin
-          HProc := OpenProcess(PROCESS_QUERY_INFORMATION,
-            False, ProcEntry.th32ProcessID);
+          HProc := OpenProcess(PROCESS_QUERY_INFORMATION, False,
+            ProcEntry.th32ProcessID);
           if HProc <> 0 then
           begin
             try
-              MemCtrs := Default(TProcessMemoryCountersEx);
+              MemCtrs := Default (TProcessMemoryCountersEx);
               MemCtrs.cb := SizeOf(MemCtrs);
-              if GetProcessMemoryInfo(HProc, @MemCtrs, SizeOf(MemCtrs)) then
+              // Query the process memory counters and use the private working-set amount for the displayed
+              // memory value.
+              // Read private working-set memory, which excludes shared pages from the per-process amount
+              // shown here.
+        if GetProcessMemoryInfo(HProc, @MemCtrs, SizeOf(MemCtrs)) then
                 AllProcs[TotalFound].MemMB :=
                   Max(0.0, Single(MemCtrs.PrivateWorkingSetSize /
-                    (1024.0 * 1024.0)));
+                  (1024.0 * 1024.0)));
 
-              if AValidCpuSample and (ASysDelta > 0) and GetProcessTimes(HProc,
-                ProcCreateFT, ProcExitFT, ProcKernelFT, ProcUserFT) then
-                AllProcs[TotalFound].CpuPct := UpdateAndGetProcessCpu(
-                  ProcEntry.th32ProcessID,
-                  FileTimeToUInt64(ProcKernelFT),
-                  FileTimeToUInt64(ProcUserFT),
+              // Process CPU is meaningful only when the system sample has a valid non-zero time delta.
+              if AValidCpuSample and (ASysDelta > 0) and
+                GetProcessTimes(HProc, ProcCreateFT, ProcExitFT, ProcKernelFT,
+                ProcUserFT) then
+                AllProcs[TotalFound].CpuPct :=
+                  UpdateAndGetProcessCpu(ProcEntry.th32ProcessID,
+                  FileTimeToUInt64(ProcKernelFT), FileTimeToUInt64(ProcUserFT),
                   UInt64(ASysDelta));
             finally
               CloseHandle(HProc);
@@ -1450,6 +1677,8 @@ begin
 
   // Build the application PID set from visible top-level windows and
   // eligible descendants in the process tree.
+  // Determine application membership only after the complete process list is known, so parent/child
+  // relationships can be resolved.
   CollectVisibleAppPids(FAppPids, AllProcs);
 
   // First classify every process. This must be a separate pass because
@@ -1459,8 +1688,8 @@ begin
     if IsNonAppUtilityExe(AllProcs[I].Name) then
       AllProcs[I].Category := pcBackgrounds
     else
-      AllProcs[I].Category := ClassifyProcess(AllProcs[I].Pid,
-        AllProcs[I].User, FAppPids);
+      AllProcs[I].Category := ClassifyProcess(AllProcs[I].Pid, AllProcs[I].User,
+        FAppPids);
     AllProcs[I].AppRootPid := 0;
   end;
 
@@ -1468,12 +1697,16 @@ begin
   for I := 0 to TotalFound - 1 do
     if AllProcs[I].Category = pcApps then
     begin
-      var CurPid: Cardinal := AllProcs[I].Pid;
-      var CurIdx: Integer := I;
-      var ParIdx: Integer;
-      var Depth: Integer := 0;
-      // Task Manager is a top-level user application in this view. Do not
-      // inherit a parent/root display name from an unrelated Windows process.
+      var
+        CurPid: Cardinal := AllProcs[I].Pid;
+      var
+        CurIdx: Integer := I;
+      var
+        ParIdx: Integer;
+      var
+        Depth: Integer := 0;
+        // Task Manager is a top-level user application in this view. Do not
+        // inherit a parent/root display name from an unrelated Windows process.
       if SameText(AllProcs[I].Name, 'Taskmgr.exe') then
       begin
         AllProcs[I].AppRootPid := AllProcs[I].Pid;
@@ -1483,9 +1716,8 @@ begin
       // top-level window, not to the oldest ancestor that happened to be
       // promoted into Apps. This prevents unrelated processes (including
       // Task Manager launched by another app) inheriting that app's label.
-      while (Depth < 64) and
-            ((FVisibleAppRootPids = nil) or
-             not FVisibleAppRootPids.ContainsKey(CurPid)) do
+      while (Depth < 64) and ((FVisibleAppRootPids = nil) or
+        not FVisibleAppRootPids.ContainsKey(CurPid)) do
       begin
         ParIdx := FindProcIdx(AllProcs, AllProcs[CurIdx].ParentPid);
         if (ParIdx < 0) or (AllProcs[ParIdx].Category <> pcApps) then
@@ -1495,8 +1727,8 @@ begin
         Inc(Depth);
       end;
 
-      if (FVisibleAppRootPids = nil) or
-         not FVisibleAppRootPids.ContainsKey(CurPid) then
+      if (FVisibleAppRootPids = nil) or not FVisibleAppRootPids.ContainsKey
+        (CurPid) then
         CurPid := AllProcs[I].Pid;
       AllProcs[I].AppRootPid := CurPid;
     end;
@@ -1504,14 +1736,13 @@ begin
   // Default: stable order by name (case-insensitive) so the order
   // does not jump on every tick. The active sort column (if any) is
   // applied later in ApplySortAndRebuild.
-  TArray.Sort<TProcessSample>(AllProcs,
-    TComparer<TProcessSample>.Construct(
-      function(const L, R: TProcessSample): Integer
-      begin
-        Result := CompareText(L.Name, R.Name);
-        if Result = 0 then
-          Result := CompareValue(L.Pid, R.Pid);
-      end));
+  TArray.Sort<TProcessSample>(AllProcs, TComparer<TProcessSample>.Construct(
+    function(const L, R: TProcessSample): Integer
+    begin
+      Result := CompareText(L.Name, R.Name);
+      if Result = 0 then
+        Result := CompareValue(L.Pid, R.Pid);
+    end));
 
   // Keep the complete process snapshot. Group counts (e.g. Chrome (27))
   // must be calculated from every process, not from the first UI page.
@@ -1522,6 +1753,7 @@ begin
   for I := 0 to KeepCount - 1 do
     ASnap.Processes[I] := AllProcs[I];
 
+  // Arrange records so related parent/child processes appear in a stable tree-friendly order.
   OrderProcessesForTree(ASnap.Processes);
   ASnap.ProcessCount := KeepCount;
 end;
@@ -1531,28 +1763,31 @@ end;
 // scroll position, selection and expand/collapse state are preserved.
 //
 // Layout order: for each category (Apps, Backgrounds, System):
-//   1. Category header row
-//   2. All process rows of that category
+// 1. Category header row
+// 2. All process rows of that category
 //
 // Parent resolution rules:
-//   - Only inside the Apps category, and only when the parent has the
-//     same executable name as the child (browser sub-processes, etc.).
-//   - A process cannot be its own parent.
-//   - Otherwise the parent is the category header.
+// - Only inside the Apps category, and only when the parent has the
+// same executable name as the child (browser sub-processes, etc.).
+// - A process cannot be its own parent.
+// - Otherwise the parent is the category header.
 //
 // Each row gets a stable Tag so the grid can remember its expanded
 // state across refreshes even when the header text changes:
-//   - Category headers: Tag = Ord(Category) + 1 (1..3)
-//   - Process rows:     Tag = Process PID (always > 4)
+// - Category headers: Tag = Ord(Category) + 1 (1..3)
+// - Process rows:     Tag = Process PID (always > 4)
+  // Converts the flat process snapshot into the grouped row structure consumed by the custom grid. Category
+  // headers and process rows are added in display order, while the target count limits the amount of row
+  // data built for the current page.
 procedure TMainForm.PopulateGroupedGridRows(const ASnap: TTelemetrySnapshot;
-  const ATargetCount: Integer);
+const ATargetCount: Integer);
 var
-  GroupRowIdx: array[TProcessCategory] of Integer;
-  ProcessCount: array[TProcessCategory] of Integer;
+  GroupRowIdx: array [TProcessCategory] of Integer;
+  ProcessCount: array [TProcessCategory] of Integer;
   AppGroupCount: Integer;
-  GroupCpuSum: array[TProcessCategory] of Double;
-  GroupMemSum: array[TProcessCategory] of Double;
-  GroupThreadsSum: array[TProcessCategory] of Cardinal;
+  GroupCpuSum: array [TProcessCategory] of Double;
+  GroupMemSum: array [TProcessCategory] of Double;
+  GroupThreadsSum: array [TProcessCategory] of Cardinal;
   Cat: TProcessCategory;
   I, J: Integer;
   SafeTarget: Integer;
@@ -1570,12 +1805,16 @@ var
   AppRootKey: string;
   RootProcessIndex: Integer;
 
+  // Checks whether the process at the specified index qualifies as an application process for the current
+  // grouping pass. It centralizes the validity test used by the local row-building helpers.
   function IsValidAppProcess(const AIndex: Integer): Boolean;
   begin
     Result := (AIndex >= 0) and (AIndex < SafeTarget) and
       (ASnap.Processes[AIndex].Category = pcApps);
   end;
 
+  // Reads CPU and memory values for a process index while supplying safe defaults for invalid or
+  // unavailable entries. This keeps row generation from indexing outside the process array.
   procedure GetSafeMetrics(const AIndex: Integer; out ACpu, AMem: Single);
   begin
     ACpu := ASnap.Processes[AIndex].CpuPct;
@@ -1620,12 +1859,12 @@ begin
   SeenAppNames := TDictionary<string, Byte>.Create;
   try
     // Count distinct visible application roots (Task Manager-style app groups).
-  // The number shown beside each app name below is the process count in that
-  // root's complete descendant tree, not the number of distinct exe names.
+    // The number shown beside each app name below is the process count in that
+    // root's complete descendant tree, not the number of distinct exe names.
     for I := 0 to SafeTarget - 1 do
       if IsValidAppProcess(I) then
       begin
-        AppRootKey := IntToStr(ASnap.Processes[I].AppRootPid);
+        AppRootKey := inttostr(ASnap.Processes[I].AppRootPid);
         if not SeenAppNames.ContainsKey(AppRootKey) then
         begin
           SeenAppNames.Add(AppRootKey, 1);
@@ -1645,26 +1884,24 @@ begin
       Row := Grid.EnsureRow(RowIdx);
       case Cat of
         pcApps:
-          Row.UpdateCells([
-            Format('Apps (%d)', [AppGroupCount]), '',
-            FormatFloat('0.0', GroupCpuSum[Cat], TFormatSettings.Invariant) + '%',
-            FormatFloat('0.0', GroupMemSum[Cat], TFormatSettings.Invariant) + ' MB',
-            IntToStr(GroupThreadsSum[Cat]), '', 'Active'
-          ], 0, 0, $FFE2E8F0, gikFolder);
+          Row.UpdateCells([Format('Apps (%d)', [AppGroupCount]), '',
+            FormatFloat('0.0', GroupCpuSum[Cat], TFormatSettings.Invariant) +
+            '%', FormatFloat('0.0', GroupMemSum[Cat], TFormatSettings.Invariant)
+            + ' MB', inttostr(GroupThreadsSum[Cat]), '', 'Active'], 0, 0,
+            $FFE2E8F0, gikFolder);
         pcBackgrounds:
-          Row.UpdateCells([
-            Format('Background processes (%d)', [ProcessCount[Cat]]), '',
-            FormatFloat('0.0', GroupCpuSum[Cat], TFormatSettings.Invariant) + '%',
-            FormatFloat('0.0', GroupMemSum[Cat], TFormatSettings.Invariant) + ' MB',
-            IntToStr(GroupThreadsSum[Cat]), '', 'Running'
-          ], 0, 0, $FFE2E8F0, gikFolder);
+          Row.UpdateCells([Format('Background processes (%d)',
+            [ProcessCount[Cat]]), '', FormatFloat('0.0', GroupCpuSum[Cat],
+            TFormatSettings.Invariant) + '%', FormatFloat('0.0',
+            GroupMemSum[Cat], TFormatSettings.Invariant) + ' MB',
+            inttostr(GroupThreadsSum[Cat]), '', 'Running'], 0, 0, $FFE2E8F0,
+            gikFolder);
       else
-        Row.UpdateCells([
-          Format('Windows processes (%d)', [ProcessCount[Cat]]), '',
-          FormatFloat('0.0', GroupCpuSum[Cat], TFormatSettings.Invariant) + '%',
-          FormatFloat('0.0', GroupMemSum[Cat], TFormatSettings.Invariant) + ' MB',
-          IntToStr(GroupThreadsSum[Cat]), 'SYSTEM', 'Running'
-        ], 0, 0, $FFE2E8F0, gikFolder);
+        Row.UpdateCells([Format('Windows processes (%d)', [ProcessCount[Cat]]),
+          '', FormatFloat('0.0', GroupCpuSum[Cat], TFormatSettings.Invariant) +
+          '%', FormatFloat('0.0', GroupMemSum[Cat], TFormatSettings.Invariant) +
+          ' MB', inttostr(GroupThreadsSum[Cat]), 'SYSTEM', 'Running'], 0, 0,
+          $FFE2E8F0, gikFolder);
       end;
       Row.ParentIndex := -1;
       Row.Tag := Ord(Cat) + 1;
@@ -1681,7 +1918,7 @@ begin
         begin
           if not IsValidAppProcess(I) then
             Continue;
-          AppRootKey := IntToStr(ASnap.Processes[I].AppRootPid);
+          AppRootKey := inttostr(ASnap.Processes[I].AppRootPid);
           IsFirstAppName := not SeenAppNames.ContainsKey(AppRootKey);
           if not IsFirstAppName then
             Continue;
@@ -1690,12 +1927,12 @@ begin
           RootProcessIndex := FindProcIdx(ASnap.Processes,
             ASnap.Processes[I].AppRootPid);
           if RootProcessIndex >= 0 then
-            AppName := GetApplicationDisplayName(
-              ASnap.Processes[RootProcessIndex].Pid,
+            AppName := GetApplicationDisplayName
+              (ASnap.Processes[RootProcessIndex].Pid,
               ASnap.Processes[RootProcessIndex].Name)
           else
-            AppName := GetApplicationDisplayName(
-              ASnap.Processes[I].Pid, ASnap.Processes[I].Name);
+            AppName := GetApplicationDisplayName(ASnap.Processes[I].Pid,
+              ASnap.Processes[I].Name);
 
           AppProcessCount := 0;
           AppCpuSum := 0.0;
@@ -1703,7 +1940,8 @@ begin
           AppThreadsSum := 0;
           for J := 0 to SafeTarget - 1 do
             if IsValidAppProcess(J) and
-               (ASnap.Processes[J].AppRootPid = ASnap.Processes[I].AppRootPid) then
+              (ASnap.Processes[J].AppRootPid = ASnap.Processes[I].AppRootPid)
+            then
             begin
               Inc(AppProcessCount);
               GetSafeMetrics(J, SafeCpu, SafeMem);
@@ -1715,12 +1953,10 @@ begin
           Inc(AppGroupOrdinal);
           AppGroupRowIdx := RowIdx;
           Row := Grid.EnsureRow(RowIdx);
-          Row.UpdateCells([
-            Format('%s (%d)', [AppName, AppProcessCount]), '',
+          Row.UpdateCells([Format('%s (%d)', [AppName, AppProcessCount]), '',
             FormatFloat('0.0', AppCpuSum, TFormatSettings.Invariant) + '%',
             FormatFloat('0.0', AppMemSum, TFormatSettings.Invariant) + ' MB',
-            IntToStr(AppThreadsSum), '', 'Active'
-          ], 0, 0, $FFF8FAFC, gikApp);
+            inttostr(AppThreadsSum), '', 'Active'], 0, 0, $FFF8FAFC, gikApp);
           Row.ParentIndex := GroupRowIdx[Cat];
           // Stable negative tag preserves expand/collapse state across refreshes.
           Row.Tag := -NativeInt(ASnap.Processes[I].AppRootPid);
@@ -1729,19 +1965,18 @@ begin
 
           for J := 0 to SafeTarget - 1 do
             if IsValidAppProcess(J) and
-               (ASnap.Processes[J].AppRootPid = ASnap.Processes[I].AppRootPid) then
+              (ASnap.Processes[J].AppRootPid = ASnap.Processes[I].AppRootPid)
+            then
             begin
               GetSafeMetrics(J, SafeCpu, SafeMem);
               Row := Grid.EnsureRow(RowIdx);
-              Row.UpdateCellsEx([
-                ASnap.Processes[J].Name,
-                IntToStr(ASnap.Processes[J].Pid),
-                FormatFloat('0.0', SafeCpu, TFormatSettings.Invariant) + '%',
-                FormatFloat('0.0', SafeMem, TFormatSettings.Invariant) + ' MB',
-                IntToStr(ASnap.Processes[J].Threads),
-                ASnap.Processes[J].User,
-                ASnap.Processes[J].Status
-              ], SafeCpu, SafeMem, $FFE2E8F0, gikApp, nil);
+              Row.UpdateCellsEx([ASnap.Processes[J].Name,
+                inttostr(ASnap.Processes[J].Pid), FormatFloat('0.0', SafeCpu,
+                TFormatSettings.Invariant) + '%', FormatFloat('0.0', SafeMem,
+                TFormatSettings.Invariant) + ' MB',
+                inttostr(ASnap.Processes[J].Threads), ASnap.Processes[J].User,
+                ASnap.Processes[J].Status], SafeCpu, SafeMem, $FFE2E8F0,
+                gikApp, nil);
               Row.ParentIndex := AppGroupRowIdx;
               Row.Tag := ASnap.Processes[J].Pid;
               Inc(RowIdx);
@@ -1758,17 +1993,14 @@ begin
             Continue;
           GetSafeMetrics(I, SafeCpu, SafeMem);
           Row := Grid.EnsureRow(RowIdx);
-          Row.UpdateCellsEx([
-            ASnap.Processes[I].Name,
-            IntToStr(ASnap.Processes[I].Pid),
-            FormatFloat('0.0', SafeCpu, TFormatSettings.Invariant) + '%',
-            FormatFloat('0.0', SafeMem, TFormatSettings.Invariant) + ' MB',
-            IntToStr(ASnap.Processes[I].Threads),
-            ASnap.Processes[I].User,
-            ASnap.Processes[I].Status
-          ], SafeCpu, SafeMem, $FFE2E8F0,
-            GetProcessIconKind(ASnap.Processes[I].Name,
-              ASnap.Processes[I].User, Cat), nil);
+          Row.UpdateCellsEx([ASnap.Processes[I].Name,
+            inttostr(ASnap.Processes[I].Pid), FormatFloat('0.0', SafeCpu,
+            TFormatSettings.Invariant) + '%', FormatFloat('0.0', SafeMem,
+            TFormatSettings.Invariant) + ' MB',
+            inttostr(ASnap.Processes[I].Threads), ASnap.Processes[I].User,
+            ASnap.Processes[I].Status], SafeCpu, SafeMem, $FFE2E8F0,
+            GetProcessIconKind(ASnap.Processes[I].Name, ASnap.Processes[I].User,
+            Cat), nil);
           Row.ParentIndex := GroupRowIdx[Cat];
           Row.Tag := ASnap.Processes[I].Pid;
           Inc(RowIdx);
@@ -1781,8 +2013,11 @@ begin
   end;
 end;
 
-function TMainForm.UpdateAndGetProcessCpu(APid: Cardinal; AKernelNow, AUserNow,
-  ASysDelta: UInt64): Single;
+  // Calculates a process's CPU percentage from the change in its kernel and user execution times relative
+  // to the system CPU delta. It stores the current counters for the next sample and returns a bounded
+  // percentage.
+function TMainForm.UpdateAndGetProcessCpu(APid: Cardinal;
+AKernelNow, AUserNow, ASysDelta: UInt64): Single;
 var
   Prev: TProcCpuPrev;
   ProcDelta: UInt64;
@@ -1793,7 +2028,8 @@ begin
 
   if FPrevProcTimes.TryGetValue(APid, Prev) then
   begin
-    if (ASysDelta > 0) and (AKernelNow >= Prev.KernelTime) and (AUserNow >= Prev.UserTime) then
+    if (ASysDelta > 0) and (AKernelNow >= Prev.KernelTime) and
+      (AUserNow >= Prev.UserTime) then
     begin
       ProcDelta := (AKernelNow - Prev.KernelTime) + (AUserNow - Prev.UserTime);
       Result := EnsureRange((ProcDelta / ASysDelta) * 100.0, 0.0, 100.0);
@@ -1829,7 +2065,10 @@ begin
     FPrevProcTimes.Remove(DeadPids[I]);
 end;
 
-procedure TMainForm.AppendHistory(var AHist: TArray<Single>; AVal: Single; AMaxLen: Integer);
+  // Appends a metric sample to a fixed-length history array. When the configured capacity is exceeded, the
+  // oldest values are discarded so charts and trend indicators retain a rolling time window.
+procedure TMainForm.AppendHistory(var AHist: TArray<Single>; AVal: Single;
+AMaxLen: Integer);
 var
   Len, I: Integer;
 begin
@@ -1847,55 +2086,6 @@ begin
   end;
 end;
 
-procedure TMainForm.AppendTimestamp(ATime: TDateTime; AMaxLen: Integer);
-var
-  Len, I: Integer;
-begin
-  Len := Length(FTimestamps);
-  if Len < AMaxLen then
-  begin
-    SetLength(FTimestamps, Len + 1);
-    FTimestamps[Len] := ATime;
-  end
-  else if AMaxLen > 0 then
-  begin
-    for I := 0 to AMaxLen - 2 do
-      FTimestamps[I] := FTimestamps[I + 1];
-    FTimestamps[AMaxLen - 1] := ATime;
-  end;
-end;
-
-procedure TMainForm.SyncChartTimeAxis;
-const
-  MaxAxisTicks = 5;
-var
-  Count, TickCount, I, Idx: Integer;
-  NewLabels: TArray<string>;
-begin
-  if Chart = nil then
-    Exit;
-
-  Count := Length(FTimestamps);
-  if Count <= 0 then
-    Exit;
-
-  Chart.AutoPreviewByRange := False;
-
-  TickCount := Min(MaxAxisTicks, Count);
-  SetLength(NewLabels, TickCount);
-
-  if TickCount = 1 then
-    NewLabels[0] := FormatDateTime('hh:nn:ss', FTimestamps[Count - 1])
-  else
-    for I := 0 to TickCount - 1 do
-    begin
-      Idx := Round((I / (TickCount - 1)) * (Count - 1));
-      NewLabels[I] := FormatDateTime('hh:nn:ss', FTimestamps[Idx]);
-    end;
-
-  Chart.XLabels.SetLabels(NewLabels);
-end;
-
 procedure TMainForm.LayoutDashboard;
 const
   SideW = 0;
@@ -1906,12 +2096,13 @@ const
   BtnW = 240;
   BtnH = 54;
 var
-  ContentLeft, ContentW, CardW, TopAreaY, MidTop, MidH, BottomTop, BottomH: Single;
+  ContentLeft, ContentW, CardW, TopAreaY, MidTop, MidH, BottomTop,
+    BottomH: Single;
   I: Integer;
-  Cards: array[0..3] of TSkCard;
-  Bars: array[0..2] of TSkProgressBarStatus;
+  Cards: array [0 .. 3] of TSkCard;
+  Bars: array [0 .. 2] of TSkProgressBarStatus;
   BarH: Single;
-  Btns: array[0..3] of TSkButton;
+  Btns: array [0 .. 3] of TSkButton;
 begin
   ContentLeft := SideW + Pad;
   ContentW := Max(400.0, ClientWidth - ContentLeft - Pad);
@@ -1925,14 +2116,15 @@ begin
 
   for I := 0 to 3 do
     if Cards[I] <> nil then
-      Cards[I].SetBounds(Round(ContentLeft + I * (CardW + Gap)), Round(TopAreaY),
-        Round(CardW), CardH);
+      Cards[I].SetBounds(Round(ContentLeft + I * (CardW + Gap)),
+        Round(TopAreaY), Round(CardW), CardH);
 
   MidTop := TopAreaY + CardH + Gap;
   MidH := 252;
 
   if Chart <> nil then
-    Chart.SetBounds(Round(ContentLeft), Round(MidTop), Round(ContentW * 0.52), Round(MidH));
+    Chart.SetBounds(Round(ContentLeft), Round(MidTop), Round(ContentW * 0.52),
+      Round(MidH));
 
   Bars[0] := ProgCpu;
   Bars[1] := ProgMem;
@@ -1942,7 +2134,8 @@ begin
   for I := 0 to 2 do
     if Bars[I] <> nil then
       Bars[I].SetBounds(Round(ContentLeft + ContentW * 0.52 + Gap),
-        Round(MidTop + I * (BarH + Gap)), Round(ContentW * 0.48 - Gap), Round(BarH));
+        Round(MidTop + I * (BarH + Gap)), Round(ContentW * 0.48 - Gap),
+        Round(BarH));
 
   BottomTop := MidTop + MidH + Gap;
   BottomH := Max(140.0, ClientHeight - BottomTop - Pad);
@@ -1962,12 +2155,9 @@ begin
         Round(BottomTop + I * (BtnH + Gap)), BtnW, BtnH);
 
   if BrandBox <> nil then
-    BrandBox.SetBounds(
-      Round(ContentLeft + ContentW - BtnW),
-      Round(BottomTop + 4 * (BtnH + Gap)),
-      BtnW,
-      Max(40, Round(BottomH - 4 * (BtnH + Gap)))
-    );
+    BrandBox.SetBounds(Round(ContentLeft + ContentW - BtnW),
+      Round(BottomTop + 4 * (BtnH + Gap)), BtnW,
+      Max(40, Round(BottomH - 4 * (BtnH + Gap))));
 end;
 
 function TMainForm.CollectSystemTelemetry: TTelemetrySnapshot;
@@ -1982,7 +2172,8 @@ var
   RowCap: Integer;
 begin
   Sw := TStopwatch.StartNew;
-  Result := Default(TTelemetrySnapshot);
+  Result := Default (TTelemetrySnapshot);
+  // Mark the beginning of this collection packet; CollectMs is filled after the remaining queries complete.
   Result.Timestamp := Now;
 
   if FCritSec <> nil then
@@ -2005,9 +2196,9 @@ begin
   MemStatus.dwLength := SizeOf(MemStatus);
   MemOk := GlobalMemoryStatusEx(MemStatus);
   if MemOk and (MemStatus.ullTotalPhys > 0) then
-    Result.RamPct := EnsureRange(
-      Single(((MemStatus.ullTotalPhys - MemStatus.ullAvailPhys) / MemStatus.ullTotalPhys) * 100.0),
-      0.0, 100.0)
+    Result.RamPct := EnsureRange
+      (Single(((MemStatus.ullTotalPhys - MemStatus.ullAvailPhys) /
+      MemStatus.ullTotalPhys) * 100.0), 0.0, 100.0)
   else if MemOk then
     Result.RamPct := EnsureRange(Single(MemStatus.dwMemoryLoad), 0.0, 100.0);
 
@@ -2023,14 +2214,15 @@ begin
 
     if FHasPrevCpuTimes then
     begin
-      if (KernelNow >= FPrevKernel) and (UserNow >= FPrevUser) and (IdleNow >= FPrevIdle) then
+      if (KernelNow >= FPrevKernel) and (UserNow >= FPrevUser) and
+        (IdleNow >= FPrevIdle) then
       begin
         SysDelta := (KernelNow - FPrevKernel) + (UserNow - FPrevUser);
         IdleDelta := IdleNow - FPrevIdle;
         if (SysDelta >= MinCpuDelta100ns) and (SysDelta >= IdleDelta) then
         begin
-          Result.CpuPct := EnsureRange(
-            Single(((SysDelta - IdleDelta) / SysDelta) * 100.0),
+          Result.CpuPct :=
+            EnsureRange(Single(((SysDelta - IdleDelta) / SysDelta) * 100.0),
             0.0, 100.0);
           ValidCpuSample := True;
           FPrevIdle := IdleNow;
@@ -2053,8 +2245,8 @@ begin
   Result.DiskLatencyMs := 0.0;
   Result.NetMBs := ReadNetMBs;
 
-  PopulateProcessesSnapshot(Result, RowCap, Integer(Min(UInt64(High(Integer)), SysDelta)),
-    ValidCpuSample);
+  PopulateProcessesSnapshot(Result, RowCap,
+    Integer(Min(UInt64(High(Integer)), SysDelta)), ValidCpuSample);
 
   PruneDeadPidsFromPrevTimes;
 
@@ -2062,20 +2254,30 @@ begin
   Result.CollectMs := Sw.ElapsedMilliseconds;
 end;
 
+  // Redraws only the requested dashboard elements. Separating card redraws from grid redraws avoids
+  // rebuilding the comparatively expensive process list when only metric cards have changed.
 procedure TMainForm.RedrawDirtyControls(ADrawCards, ADrawGrid: Boolean);
 begin
   if FDestroying or FIsMovingOrSizing or (csDestroying in ComponentState) then
     Exit;
 
+  // Card redraws are independent of grid rebuilding; update only the visual groups requested by the caller.
   if ADrawCards then
   begin
-    if CardCpu <> nil then CardCpu.Redraw;
-    if CardMem <> nil then CardMem.Redraw;
-    if CardDisk <> nil then CardDisk.Redraw;
-    if CardNet <> nil then CardNet.Redraw;
-    if ProgCpu <> nil then ProgCpu.Redraw;
-    if ProgMem <> nil then ProgMem.Redraw;
-    if ProgDisk <> nil then ProgDisk.Redraw;
+    if CardCpu <> nil then
+      CardCpu.Redraw;
+    if CardMem <> nil then
+      CardMem.Redraw;
+    if CardDisk <> nil then
+      CardDisk.Redraw;
+    if CardNet <> nil then
+      CardNet.Redraw;
+    if ProgCpu <> nil then
+      ProgCpu.Redraw;
+    if ProgMem <> nil then
+      ProgMem.Redraw;
+    if ProgDisk <> nil then
+      ProgDisk.Redraw;
   end;
 
   if ADrawGrid and (Grid <> nil) then
@@ -2085,11 +2287,14 @@ begin
   end;
 end;
 
-procedure TMainForm.ApplyCardTrend(ACard: TSkCard; const AHistory: TArray<Single>;
-  const AUnit: string; ANeutralThreshold: Single = 0.05;
-  APositiveColor: TAlphaColor = $FF6EE7B7;
-  ANegativeColor: TAlphaColor = $FFF87171;
-  ANeutralColor: TAlphaColor = $FF94A3B8);
+  // Derives a trend indication from the supplied history and applies its text/color presentation to a
+  // metric card. The neutral threshold prevents insignificant fluctuations from being presented as
+  // meaningful improvement or deterioration.
+procedure TMainForm.ApplyCardTrend(ACard: TSkCard;
+const AHistory: TArray<Single>; const AUnit: string;
+ANeutralThreshold: Single = 0.05; APositiveColor: TAlphaColor = $FF6EE7B7;
+ANegativeColor: TAlphaColor = $FFF87171;
+ANeutralColor: TAlphaColor = $FF94A3B8);
 var
   PrevVal, CurrVal, Delta: Single;
   NewText: string;
@@ -2110,7 +2315,8 @@ begin
     PrevVal := AHistory[Len - 2];
     CurrVal := AHistory[Len - 1];
 
-    if IsNan(PrevVal) or IsInfinite(PrevVal) or IsNan(CurrVal) or IsInfinite(CurrVal) then
+    if IsNan(PrevVal) or IsInfinite(PrevVal) or IsNan(CurrVal) or
+      IsInfinite(CurrVal) then
     begin
       NewText := '0.0' + AUnit;
       NewColor := ANeutralColor;
@@ -2125,7 +2331,8 @@ begin
       end
       else
       begin
-        NewText := FormatFloat('+0.0;-0.0;0.0', Delta, TFormatSettings.Invariant) + AUnit;
+        NewText := FormatFloat('+0.0;-0.0;0.0', Delta,
+          TFormatSettings.Invariant) + AUnit;
         if Delta > 0 then
           NewColor := APositiveColor
         else
@@ -2140,23 +2347,34 @@ begin
     ACard.TrendColor := NewColor;
 end;
 
+  // Compares two process records according to the selected grid column. The result follows the comparison
+  // contract expected by the sort routine and supports ascending or descending ordering at the caller.
 function TMainForm.CompareProcessesByColumn(const L, R: TProcessSample;
-  AColumn: Integer): Integer;
+AColumn: Integer): Integer;
 begin
+  // Select the comparison field corresponding to the grid column being sorted.
   case AColumn of
-    1: Result := CompareValue(L.Pid, R.Pid);
-    2: Result := CompareValue(L.CpuPct, R.CpuPct);
-    3: Result := CompareValue(L.MemMB, R.MemMB);
-    4: Result := CompareValue(L.Threads, R.Threads);
-    5: Result := CompareText(L.User, R.User);
-    6: Result := CompareText(L.Status, R.Status);
+    1:
+      Result := CompareValue(L.Pid, R.Pid);
+    2:
+      Result := CompareValue(L.CpuPct, R.CpuPct);
+    3:
+      Result := CompareValue(L.MemMB, R.MemMB);
+    4:
+      Result := CompareValue(L.Threads, R.Threads);
+    5:
+      Result := CompareText(L.User, R.User);
+    6:
+      Result := CompareText(L.Status, R.Status);
   else
     Result := CompareText(L.Name, R.Name);
   end;
 end;
 
+  // Receives the grid's column-sort request, stores the selected sort direction and column, then rebuilds
+  // the displayed process rows from the latest snapshot.
 procedure TMainForm.GridColumnSort(Sender: TObject; AColumnIndex: Integer;
-  ADirection: TSkGridSortDirection);
+ADirection: TSkGridSortDirection);
 begin
   if ADirection = gsdNone then
   begin
@@ -2165,7 +2383,8 @@ begin
   end
   else
   begin
-    FSortColumn := AColumnIndex;
+    // Remember the user's sort choice so subsequent telemetry refreshes preserve the same ordering.
+  FSortColumn := AColumnIndex;
     FSortAscending := ADirection = gsdAscending;
   end;
   FForceGridRedrawNext := True;
@@ -2173,8 +2392,10 @@ begin
     FWorker.TriggerNow;
 end;
 
+  // Sorts the process data using the active column and direction, then reconstructs the grouped rows while
+  // preserving the snapshot as the source of truth.
 procedure TMainForm.ApplySortAndRebuild(var ASnap: TTelemetrySnapshot;
-  ATargetCount: Integer);
+ATargetCount: Integer);
 var
   SortCol: Integer;
   SortAsc: Boolean;
@@ -2233,6 +2454,9 @@ end;
 
 // UI thread: apply a snapshot (cards, progress bars, chart, grid).
 // Heavy UI is throttled to UiUpdateIntervalMs except on forced redraws.
+  // Transfers a completed worker snapshot to the UI thread, updates the current metric values and
+  // histories, refreshes card/chart/grid data, and defers visual work when the form is being resized or
+  // destroyed.
 procedure TMainForm.ApplyTelemetrySnapshot(const ASnap: TTelemetrySnapshot);
 var
   TargetCount: Integer;
@@ -2246,13 +2470,19 @@ begin
   if FDestroying or (csDestroying in ComponentState) or FApplyingSnapshot then
     Exit;
 
+  // Avoid rebuilding visual controls continuously during interactive window movement or resizing.
+  // Keep only the newest snapshot during interactive resizing; applying every intermediate sample would
+  // cause needless layout work.
   if FIsMovingOrSizing then
   begin
+    // Replace any older deferred packet so the form applies the most recent telemetry after resizing ends.
     FPendingSnapshot := ASnap;
     FHasPendingSnapshot := True;
     Exit;
   end;
 
+  // Guard the update sequence so nested events do not start a second snapshot application.
+  // Mark the complete UI update as active; the finally block always clears this guard.
   FApplyingSnapshot := True;
   try
     if ASnap.Timestamp > 0 then
@@ -2282,16 +2512,22 @@ begin
 
     FSnapProcesses := Copy(ASnap.Processes);
 
-    AppendTimestamp(SampleTime, HistoryCapacity);
-    AppendHistory(FCpuHistory, FCpu, HistoryCapacity);
+    // Append each new metric to its bounded history for sparklines and trend comparisons.
+  AppendHistory(FCpuHistory, FCpu, HistoryCapacity);
     AppendHistory(FRamHistory, FRam, HistoryCapacity);
     AppendHistory(FDiskHistory, FDiskMBs, HistoryCapacity);
     AppendHistory(FNetHistory, FNetMBs, HistoryCapacity);
 
     CpuStr := FormatFloat('0.0', FCpu, TFormatSettings.Invariant) + '%';
     RamStr := FormatFloat('0.0', FRam, TFormatSettings.Invariant) + '%';
-    DiskStr := FormatFloat('0.0', FDiskMBs, TFormatSettings.Invariant) + ' MB/s';
+    DiskStr := FormatFloat('0.0', FDiskMBs, TFormatSettings.Invariant)
+      + ' MB/s';
     NetStr := FormatFloat('0.0', FNetMBs, TFormatSettings.Invariant) + ' MB/s';
+
+    // Chart sampling follows every telemetry snapshot (1 second by default),
+    // independently of the slower process-grid refresh cadence.
+    if Chart <> nil then
+      Chart.SampleMetrics(SampleTime, ChartHistoryCapacity);
 
     if CardCpu <> nil then
     begin
@@ -2331,28 +2567,25 @@ begin
     begin
       ProgDisk.Title := 'Disk Active Time';
       ProgDisk.Value := FDiskActivePct;
-      ProgDisk.Subtitle := FormatFloat('0.0', FDiskLatencyMs, TFormatSettings.Invariant) +
-        ' ms avg latency';
+      ProgDisk.Subtitle := FormatFloat('0.0', FDiskLatencyMs,
+        TFormatSettings.Invariant) + ' ms avg latency';
     end;
 
     NowTick := GetTickCount64;
     ShouldUpdateHeavyUi := FForceGridRedrawNext or (FLastUiTick = 0) or
       ((NowTick - FLastUiTick) >= UiUpdateIntervalMs);
-    if not ShouldUpdateHeavyUi then
+    // Metric cards can be refreshed more frequently than the process grid; skip the heavier rebuild until
+    // its own interval expires.
+  if not ShouldUpdateHeavyUi then
       Exit;
 
     FLastUiTick := NowTick;
 
-    if Chart <> nil then
-    begin
-      Chart.AutoPreviewByRange := False;
-      Chart.SampleMetrics(HistoryCapacity);
-      SyncChartTimeAxis;
-    end;
-
     if Grid <> nil then
     begin
       // Clamp TargetCount to the actual snapshot length and the row cap.
+      // Determine the number of process rows to display without exceeding either the snapshot data or the
+      // configured page limit.
       TargetCount := ASnap.ProcessCount;
       if TargetCount > Length(ASnap.Processes) then
         TargetCount := Length(ASnap.Processes);
@@ -2373,6 +2606,8 @@ begin
 
       // Pass a local copy of the snapshot so ApplySortAndRebuild can
       // sort ASnap.Processes without mutating the const parameter.
+      // Copy the record because sorting/rebuilding modifies its dynamic process array while the input
+      // parameter is const.
       SnapLocal := ASnap;
       ApplySortAndRebuild(SnapLocal, TargetCount);
     end;
@@ -2383,8 +2618,12 @@ begin
   end;
 end;
 
+  // Initializes form-level synchronization objects, caches, histories, process-row limits, and event
+  // connections. It configures the custom controls and prepares the dashboard without starting background
+  // collection before the first paint.
 procedure TMainForm.FormCreate(Sender: TObject);
 begin
+  // Create the lock before starting any worker so shared form/worker state always has a synchronization object.
   FCritSec := TCriticalSection.Create;
   FApplyingSnapshot := False;
   FBaseCaption := Caption;
@@ -2397,9 +2636,9 @@ begin
   FHasPrevCpuTimes := False;
   FHasPrevNet := False;
   SetLength(FNetBuf, InitialNetBufSize);
+  // Create per-process CPU baselines and caches once; they are reused across telemetry cycles.
   FPrevProcTimes := TDictionary<Cardinal, TProcCpuPrev>.Create;
   FSeenPids := TDictionary<Cardinal, Byte>.Create;
-  SetLength(FTimestamps, 0);
   FLastUiTick := 0;
   FProcessRowLimit := InitialProcessRowsPage;
   FLastSnapshotProcCount := 0;
@@ -2419,36 +2658,51 @@ begin
 
   if Grid <> nil then
   begin
+    // Preserve the grid's original message handler before inserting the scroll-expansion hook.
     FOldGridWndProc := Grid.WindowProc;
+    // Intercept scroll messages while forwarding all normal processing to the saved handler.
     Grid.WindowProc := GridWndProcHook;
     Grid.OnColumnSort := GridColumnSort;
   end;
 
   if Chart <> nil then
-    Chart.AutoPreviewByRange := False;
+  begin
+    // Override the legacy TimeRanges collection still stored in the DFM.
+    // Replace the time-range labels stored in the form resource with the ranges supported by this dashboard.
+    Chart.TimeRanges.SetRanges(['1m', '5m', '10m', '30m', '1h', '6h']);
+    Chart.ActiveRangeIndex := 0;
+    Chart.AutoPreviewByRange := True;
+  end;
 
   if Timer <> nil then
   begin
     Timer.Enabled := False;
-    if Timer.Interval < 1500 then
-      Timer.Interval := 1500;
+    if Timer.Interval < 1000 then
+      Timer.Interval := 1000;
     FLastTimerInterval := Timer.Interval;
   end;
 
   LayoutDashboard;
 end;
 
+  // Performs work that requires the form to be visible, such as finalizing initial layout and ensuring the
+  // first display state is ready.
 procedure TMainForm.FormShow(Sender: TObject);
 begin
-  if (not FDestroying) and (not (csDesigning in ComponentState)) then
+  // Apply runtime window styling and defer worker startup; design-time execution must not launch telemetry.
+  if (not FDestroying) and (not(csDesigning in ComponentState)) then
   begin
-    ApplyDarkTitleBar;
+    ApplyDarkTitleBar(Self);
     PostMessage(Handle, WM_START_TELEMETRY, 0, 0);
   end;
 end;
 
+  // Marks the form as destroying, stops timers and the worker thread, restores the grid window procedure,
+  // and releases dictionaries, synchronization objects, and other resources while preventing queued UI work
+  // from accessing a dying form.
 procedure TMainForm.FormDestroy(Sender: TObject);
 begin
+  // Set the shutdown flag before releasing resources so queued callbacks and the worker stop touching the form.
   FDestroying := True;
   if Timer <> nil then
     Timer.Enabled := False;
@@ -2458,7 +2712,8 @@ begin
 
   if FWorker <> nil then
   begin
-    FWorker.Terminate;
+    // Request worker shutdown; the worker's termination handler also wakes its wait event.
+  FWorker.Terminate;
     FWorker.WaitFor;
     FreeAndNil(FWorker);
   end;
@@ -2472,6 +2727,8 @@ begin
   FreeAndNil(FCritSec);
 end;
 
+  // Recalculates the dashboard layout when the client area changes and redraws the controls whose bounds or
+  // rendered content may have changed.
 procedure TMainForm.FormResize(Sender: TObject);
 begin
   LayoutDashboard;
@@ -2479,11 +2736,15 @@ begin
     RedrawDirtyControls(True, True);
 end;
 
+  // Handles the UI timer tick and coordinates periodic visual refresh behavior. Telemetry collection itself
+  // is performed by the worker thread rather than blocking the VCL message loop.
 procedure TMainForm.TimerTick(Sender: TObject);
 begin
-  if not (csDesigning in ComponentState) and (FWorker <> nil) then
+  if not(csDesigning in ComponentState) and (FWorker <> nil) then
   begin
-    if Timer.Interval <> FLastTimerInterval then
+    // Propagate interval changes to the worker only when the user or settings dialog has actually changed
+    // the timer value.
+  if Timer.Interval <> FLastTimerInterval then
     begin
       FLastTimerInterval := Timer.Interval;
       FWorker.SetIntervalMs(Timer.Interval);
@@ -2492,6 +2753,7 @@ begin
   end;
 end;
 
+  // Requests an immediate telemetry sample instead of waiting for the next scheduled interval.
 procedure TMainForm.BtnRefreshClick(Sender: TObject);
 begin
   FForceGridRedrawNext := True;
@@ -2499,11 +2761,14 @@ begin
     FWorker.TriggerNow;
 end;
 
+  // Opens the settings dialog and applies the user's selected dashboard configuration through the form's
+  // settings workflow.
 procedure TMainForm.BtnSettingsClick(Sender: TObject);
 begin
   ShowSettingsDialog;
 end;
 
+  // Determines the selected process and opens its details view when a valid process row is selected.
 procedure TMainForm.BtnDetailsClick(Sender: TObject);
 var
   APid: Cardinal;
@@ -2512,45 +2777,53 @@ begin
   if Grid = nil then
     Exit;
 
+  // A category heading or empty selection has no PID and must not be passed to process-specific actions.
   if not ExtractPidFromGridRow(Grid.SelectedRowIndex, APid, AProcName) then
   begin
-    TProcessDetailsDialog.ShowDetails(
-      Self,
-      'Process details',
-      'No process selected (or the selected row is a category header).'
-    );
+    TProcessDetailsDialog.ShowDetails(Self, 'Process details',
+      'No process selected (or the selected row is a category header).');
     Exit;
   end;
 
-  TProcessDetailsDialog.ShowDetails(
-    Self,
-    AProcName,
-    GetProcessDetailsText(APid, AProcName)
-  );
+  TProcessDetailsDialog.ShowDetails(Self, AProcName, GetProcessDetailsText(APid,
+    AProcName));
 end;
 
+  // Starts the process-termination workflow for the currently selected process, including the
+  // confirmation/action dialog where required.
 procedure TMainForm.BtnTerminateClick(Sender: TObject);
 begin
   TerminateSelectedProcess;
 end;
 
-procedure TMainForm.ChartQueryMetricValue(Sender: TObject; ASeries:
-    TSkChartSeriesItem; AMetric: TSkChartSeriesMetric; var AValue: Single; var
-    AAccept: Boolean);
+  // Supplies the chart with the latest value corresponding to a requested metric series. It accepts only
+  // metrics that this form can provide and maps each chart metric to the current telemetry field.
+procedure TMainForm.ChartQueryMetricValue(Sender: TObject;
+ASeries: TSkChartSeriesItem; AMetric: TSkChartSeriesMetric; var AValue: Single;
+var AAccept: Boolean);
 begin
+  // Map each chart series metric to the latest value collected by the dashboard.
   case AMetric of
-    csmCpu:        AValue := FCpu;
-    csmMemory:     AValue := FRam;
-    csmDiskActive: AValue := FDiskActivePct;
-    csmDiskMBs:    AValue := FDiskMBs;
-    csmNetworkMBs: AValue := FNetMBs;
+    csmCpu:
+      AValue := FCpu;
+    csmMemory:
+      AValue := FRam;
+    csmDiskActive:
+      AValue := FDiskActivePct;
+    csmDiskMBs:
+      AValue := FDiskMBs;
+    csmNetworkMBs:
+      AValue := FNetMBs;
   else
     AAccept := False;
   end;
 end;
 
+  // Draws the application branding into the Skia paint box. The destination rectangle and opacity are
+  // supplied by the control, allowing the drawing to scale with the layout and respect control-level
+  // fading.
 procedure TMainForm.BrandBoxDraw(ASender: TObject; const ACanvas: ISkCanvas;
-  const ADest: TRectF; const AOpacity: Single);
+const ADest: TRectF; const AOpacity: Single);
 const
   CornerR = 10.0;
 var
@@ -2568,10 +2841,11 @@ var
   W1, W2, W3, MaxTextW: Single;
   RRect: TRectF;
 begin
+  // Isolate the paint-box transformations and clipping from the canvas state owned by the parent control.
   ACanvas.Save;
   try
-    RRect := RectF(ADest.Left + 1, ADest.Top + 1,
-      ADest.Right - 1, ADest.Bottom - 1);
+    RRect := RectF(ADest.Left + 1, ADest.Top + 1, ADest.Right - 1,
+      ADest.Bottom - 1);
     CardRRect := TSkRoundRect.Create(RRect, CornerR, CornerR);
 
     Paint := TSkPaint.Create;
@@ -2582,7 +2856,8 @@ begin
 
     ACanvas.Save;
     try
-      ACanvas.ClipRoundRect(CardRRect, TSkClipOp.Intersect, True);
+      // Restrict all logo and text drawing to the rounded card interior.
+    ACanvas.ClipRoundRect(CardRRect, TSkClipOp.Intersect, True);
 
       Typeface := TSkTypeface.MakeFromName('Segoe UI', TSkFontStyle.Normal);
       if Typeface = nil then
@@ -2592,6 +2867,7 @@ begin
       FontSub := TSkFont.Create(Typeface, 11.0);
       FontVer := TSkFont.Create(Typeface, 9.5);
 
+      // Measure each label before layout so the complete logo-and-text group can be centered as one unit.
       FontTitle.MeasureText('Skia4Delphi', Bounds);
       W1 := Bounds.Width;
       FontSub.MeasureText('Powered', Bounds);
@@ -2604,6 +2880,8 @@ begin
       R := LogoSize * 0.5;
       Gap := 10.0;
 
+      // Calculate the combined logo/text dimensions; centering the group avoids centering the logo and text
+      // separately.
       GroupW := LogoSize + Gap + MaxTextW;
       GroupH := LogoSize;
 
@@ -2616,6 +2894,7 @@ begin
       CY := LogoTop + R;
 
       Paint.Color := $FFE03E52;
+      // Concentric circles form the layered circular mark; each radius creates a separate colored ring.
       ACanvas.DrawCircle(CX, CY, R * 0.92, Paint);
 
       Paint.Color := $FF8A3AB9;
@@ -2626,18 +2905,13 @@ begin
 
       Paint.Color := $FF1DA1F2;
       PathBuilder := TSkPathBuilder.Create;
+      // Build the inner curved accent as a closed vector path using cubic Bézier segments.
       PathBuilder.MoveTo(CX - R * 0.55, CY + R * 0.35);
-      PathBuilder.CubicTo(
-        CX - R * 0.20, CY - R * 0.65,
-        CX + R * 0.35, CY - R * 0.55,
-        CX + R * 0.65, CY - R * 0.85
-      );
+      PathBuilder.CubicTo(CX - R * 0.20, CY - R * 0.65, CX + R * 0.35,
+        CY - R * 0.55, CX + R * 0.65, CY - R * 0.85);
       PathBuilder.LineTo(CX + R * 0.35, CY - R * 0.25);
-      PathBuilder.CubicTo(
-        CX + R * 0.05, CY - R * 0.05,
-        CX - R * 0.15, CY + R * 0.15,
-        CX - R * 0.55, CY + R * 0.35
-      );
+      PathBuilder.CubicTo(CX + R * 0.05, CY - R * 0.05, CX - R * 0.15,
+        CY + R * 0.15, CX - R * 0.55, CY + R * 0.35);
       PathBuilder.Close;
       Path := PathBuilder.Detach;
       ACanvas.DrawPath(Path, Paint);
@@ -2651,6 +2925,7 @@ begin
       Paint.Style := TSkPaintStyle.Fill;
 
       Paint.Color := $FFF1F5F9;
+      // Draw the three text lines at calculated baselines so their vertical spacing remains consistent.
       ACanvas.DrawSimpleText('Skia4Delphi', TextX, BaseLine1, FontTitle, Paint);
 
       Paint.Color := $FFE2E8F0;
@@ -2674,8 +2949,10 @@ begin
   end;
 end;
 
+  // Extracts the PID and process name associated with a data row. It rejects group/header rows and invalid
+  // row indices so process actions cannot accidentally target a category heading.
 function TMainForm.ExtractPidFromGridRow(ARowIndex: Integer; out APid: Cardinal;
-  out AProcName: string): Boolean;
+out AProcName: string): Boolean;
 var
   Row: TSkGridRow;
   PidStr: string;
@@ -2687,6 +2964,8 @@ begin
   if (Grid = nil) or (ARowIndex < 0) or (ARowIndex >= Grid.Rows.Count) then
     Exit;
 
+  // Read the selected data row only after validating the index; column 0 is the process name and column 1
+  // contains its PID.
   Row := Grid.Rows[ARowIndex];
   AProcName := Row.Cell[0];
   PidStr := Trim(Row.Cell[1]);
@@ -2698,11 +2977,13 @@ begin
   Result := APid > 0;
 end;
 
+  // Builds the textual summary shown by the process details dialog from the selected PID and process name,
+  // querying current process information where available.
 function TMainForm.GetProcessDetailsText(APid: Cardinal;
-  const AProcName: string): string;
+const AProcName: string): string;
 var
   HProc: THandle;
-  ImagePath: array[0..MAX_PATH - 1] of WideChar;
+  ImagePath: array [0 .. MAX_PATH - 1] of WideChar;
   ImageSize: DWORD;
   CreateFT, ExitFT, KernelFT, UserFT: TFileTime;
   MemCtrs: TProcessMemoryCountersEx;
@@ -2726,70 +3007,70 @@ begin
   ImagePath[0] := #0;
   Status := 'Running';
 
+  // Take a fresh process snapshot to retrieve the selected process's parent PID and thread count.
   SnapHandle := CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
   if SnapHandle <> INVALID_HANDLE_VALUE then
-  try
-    ProcEntry.dwSize := SizeOf(ProcEntry);
-    if Process32First(SnapHandle, ProcEntry) then
-      repeat
-        if ProcEntry.th32ProcessID = APid then
-        begin
-          ParentPid := ProcEntry.th32ParentProcessID;
-          Threads := ProcEntry.cntThreads;
-          Break;
-        end;
-      until not Process32Next(SnapHandle, ProcEntry);
-  finally
-    CloseHandle(SnapHandle);
-  end;
+    try
+      ProcEntry.dwSize := SizeOf(ProcEntry);
+      if Process32First(SnapHandle, ProcEntry) then
+        repeat
+          if ProcEntry.th32ProcessID = APid then
+          begin
+            ParentPid := ProcEntry.th32ParentProcessID;
+            Threads := ProcEntry.cntThreads;
+            Break;
+          end;
+        until not Process32Next(SnapHandle, ProcEntry);
+    finally
+      CloseHandle(SnapHandle);
+    end;
 
   if APid > 4 then
   begin
+    // Open the selected process with query-only rights for image path, memory, and creation-time information.
     HProc := OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, APid);
     if HProc <> 0 then
-    try
-      ImageSize := Length(ImagePath);
-      if QueryFullProcessImageNameW(HProc, 0, @ImagePath[0], ImageSize) then
-        Status := 'Running (path resolved)'
-      else
-        ImagePath[0] := #0;
+      try
+        ImageSize := Length(ImagePath);
+        if QueryFullProcessImageNameW(HProc, 0, @ImagePath[0], ImageSize) then
+          Status := 'Running (path resolved)'
+        else
+          ImagePath[0] := #0;
 
-      MemCtrs := Default(TProcessMemoryCountersEx);
-      MemCtrs.cb := SizeOf(MemCtrs);
-      if GetProcessMemoryInfo(HProc, @MemCtrs, SizeOf(MemCtrs)) then
-        MemMB := MemCtrs.PrivateWorkingSetSize / (1024.0 * 1024.0);
+        MemCtrs := Default (TProcessMemoryCountersEx);
+        MemCtrs.cb := SizeOf(MemCtrs);
+        if GetProcessMemoryInfo(HProc, @MemCtrs, SizeOf(MemCtrs)) then
+          MemMB := MemCtrs.PrivateWorkingSetSize / (1024.0 * 1024.0);
 
-      if GetProcessTimes(HProc, CreateFT, ExitFT, KernelFT, UserFT) then
-        Status := Format('Running (created %s)',
-          [FormatDateTime('yyyy-mm-dd hh:nn:ss', FileTimeToLocalDateTime(CreateFT))]);
-    finally
-      CloseHandle(HProc);
-    end;
+        if GetProcessTimes(HProc, CreateFT, ExitFT, KernelFT, UserFT) then
+          Status := Format('Running (created %s)',
+            [FormatDateTime('yyyy-mm-dd hh:nn:ss',
+            FileTimeToLocalDateTime(CreateFT))]);
+      finally
+        CloseHandle(HProc);
+      end;
   end;
 
   if (Grid <> nil) and (Grid.SelectedRowIndex >= 0) and
-     (Grid.SelectedRowIndex < Grid.Rows.Count) then
+    (Grid.SelectedRowIndex < Grid.Rows.Count) then
   begin
     I := Pos('%', Grid.Rows[Grid.SelectedRowIndex].Cell[2]);
     if I > 0 then
-      CpuPct := StrToFloatDef(Copy(Grid.Rows[Grid.SelectedRowIndex].Cell[2], 1, I - 1), 0.0);
+      CpuPct := StrToFloatDef(Copy(Grid.Rows[Grid.SelectedRowIndex].Cell[2], 1,
+        I - 1), 0.0);
   end;
 
-  Result :=
-    'Process Details'#13#10 +
-    '-------------------------'#13#10 +
+  Result := 'Process Details'#13#10 + '-------------------------'#13#10 +
     Format('Name:        %s'#13#10, [AProcName]) +
-    Format('PID:         %d'#13#10, [APid]) +
-    Format('Parent PID:  %d'#13#10, [ParentPid]) +
-    Format('User:        %s'#13#10, [UserName]) +
-    Format('Category:    %s'#13#10, [GetEnumName(TypeInfo(TProcessCategory), Ord(Cat))]) +
-    Format('Threads:     %d'#13#10, [Threads]) +
+    Format('PID:         %d'#13#10, [APid]) + Format('Parent PID:  %d'#13#10,
+    [ParentPid]) + Format('User:        %s'#13#10, [UserName]) +
+    Format('Category:    %s'#13#10, [GetEnumName(TypeInfo(TProcessCategory),
+    Ord(Cat))]) + Format('Threads:     %d'#13#10, [Threads]) +
     Format('Memory:      %.1f MB'#13#10, [MemMB]) +
     Format('CPU (last):  %.1f%%'#13#10, [CpuPct]) +
-    Format('Status:      %s'#13#10, [Status]) +
-    Format('Executable:  %s'#13#10, [string(ImagePath)]);
+    Format('Status:      %s'#13#10, [Status]) + Format('Executable:  %s'#13#10,
+    [string(ImagePath)]);
 end;
-
 
 procedure TMainForm.ShowSettingsDialog;
 var
@@ -2814,11 +3095,14 @@ begin
     NewInterval := Integer(FLastTimerInterval);
 
   if NewInterval <= 0 then
-    NewInterval := 1500;
+    NewInterval := 1000;
 
-  if not TSettingsDialog.Execute(
-    Self, NewInterval, NewMaxRows) then
+  // The dialog returns False when cancelled; in that case none of its proposed settings are applied.
+  if not TSettingsDialog.Execute(Self, NewInterval, NewMaxRows) then
     Exit;
+
+  // Enforce the minimum supported sampling interval before updating the timer and worker.
+  NewInterval := Max(1000, NewInterval);
 
   if Timer <> nil then
   begin
@@ -2860,56 +3144,45 @@ begin
 
   if not ExtractPidFromGridRow(Grid.SelectedRowIndex, APid, AProcName) then
   begin
-    TProcessActionDialog.ShowInfo(
-      Self,
-      'No process selected',
-      'Select a process from the list to terminate it.'
-    );
+    TProcessActionDialog.ShowInfo(Self, 'No process selected',
+      'Select a process from the list to terminate it.');
     Exit;
   end;
 
   MyPid := GetCurrentProcessId;
   if (APid <= 4) or (APid = MyPid) then
   begin
-    TProcessActionDialog.ShowWarning(
-      Self,
-      'Protected process',
+    TProcessActionDialog.ShowWarning(Self, 'Protected process',
       Format('Refusing to terminate critical process %s (PID %d).',
-        [AProcName, APid])
-    );
+      [AProcName, APid]));
     Exit;
   end;
 
-  if not TProcessActionDialog.Confirm(
-    Self,
-    'Terminate process?',
-    Format('Are you sure you want to terminate %s (PID %d)?',
-      [AProcName, APid])
-  ) then
+  // Require explicit confirmation because terminating a process discards its unsaved work and may affect
+  // the system.
+  if not TProcessActionDialog.Confirm(Self, 'Terminate process?',
+    Format('Are you sure you want to terminate %s (PID %d)?', [AProcName, APid]))
+  then
     Exit;
 
+  // Request only termination access after validation and confirmation; query access is not sufficient for
+  // this operation.
   HProc := OpenProcess(PROCESS_TERMINATE, False, APid);
   if HProc = 0 then
   begin
     ErrCode := GetLastError;
-    TProcessActionDialog.ShowWarning(
-      Self,
-      'Unable to open process',
+    TProcessActionDialog.ShowWarning(Self, 'Unable to open process',
       Format('Failed to open process %s (PID %d).'#13#10 +
-        'Windows error code: %d', [AProcName, APid, ErrCode])
-    );
+      'Windows error code: %d', [AProcName, APid, ErrCode]));
     Exit;
   end;
 
   try
+    // Attempt termination and report the Windows error code if the operation is denied or fails.
     if TerminateProcess(HProc, 1) then
     begin
-      TProcessActionDialog.ShowInfo(
-        Self,
-        'Process terminated',
-        Format('Process %s (PID %d) was terminated.',
-          [AProcName, APid])
-      );
+      TProcessActionDialog.ShowInfo(Self, 'Process terminated',
+        Format('Process %s (PID %d) was terminated.', [AProcName, APid]));
 
       FForceGridRedrawNext := True;
       if FWorker <> nil then
@@ -2918,12 +3191,9 @@ begin
     else
     begin
       ErrCode := GetLastError;
-      TProcessActionDialog.ShowWarning(
-        Self,
-        'Termination failed',
+      TProcessActionDialog.ShowWarning(Self, 'Termination failed',
         Format('TerminateProcess failed for %s (PID %d).'#13#10 +
-          'Windows error code: %d', [AProcName, APid, ErrCode])
-      );
+        'Windows error code: %d', [AProcName, APid, ErrCode]));
     end;
   finally
     CloseHandle(HProc);
@@ -2931,3 +3201,4 @@ begin
 end;
 
 end.
+

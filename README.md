@@ -13,9 +13,13 @@ The following images are intended to show the application UI and its custom cont
 
 ### Main dashboard
 
-![WinProcessExplorer main dashboard](Docs/screenshots/main-window.png)
+<p align="center">
+  <img src="Docs/screenshots/main-window.png" alt="Main Window" width="800">
+</p>
 
-The main window combines system-wide CPU, memory, disk and network indicators, historical charts, progress bars and a grouped process list.
+*The main window combines system-wide CPU, memory, disk and network indicators, historical charts, progress bars and a grouped process list.
+
+---
 
 ### Process list and application groups
 

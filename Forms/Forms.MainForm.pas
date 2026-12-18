@@ -2395,19 +2395,26 @@ end;
   // Sorts the process data using the active column and direction, then reconstructs the grouped rows while
   // preserving the snapshot as the source of truth.
 procedure TMainForm.ApplySortAndRebuild(var ASnap: TTelemetrySnapshot;
-ATargetCount: Integer);
+  ATargetCount: Integer);
+type
+  TAppSortMetrics = record
+    CpuPct: Double;
+    MemMB: Double;
+    Threads: UInt64;
+    RootProcess: TProcessSample;
+  end;
 var
   SortCol: Integer;
   SortAsc: Boolean;
   Comparer: IComparer<TProcessSample>;
   SubSlice: TArray<TProcessSample>;
+  AppMetrics: TDictionary<Cardinal, TAppSortMetrics>;
+  Metrics: TAppSortMetrics;
+  LeftMetrics, RightMetrics: TAppSortMetrics;
   I: Integer;
-begin
-  if ATargetCount < 0 then
-    ATargetCount := 0;
-  if ATargetCount > Length(ASnap.Processes) then
-    ATargetCount := Length(ASnap.Processes);
 
+begin
+  ATargetCount := EnsureRange(ATargetCount, 0, Length(ASnap.Processes));
   SortCol := FSortColumn;
   SortAsc := FSortAscending;
   if SortCol < 0 then
@@ -2422,21 +2429,86 @@ begin
     for I := 0 to ATargetCount - 1 do
       SubSlice[I] := ASnap.Processes[I];
 
-    Comparer := TComparer<TProcessSample>.Construct(
-      function(const L, R: TProcessSample): Integer
-      begin
-        Result := CompareProcessesByColumn(L, R, SortCol);
-        if not SortAsc then
-          Result := -Result;
-        if Result = 0 then
-          Result := CompareText(L.Name, R.Name);
-        if Result = 0 then
-          Result := CompareValue(L.Pid, R.Pid);
-      end);
+    // Build aggregate values for each application. The visible application row
+    // represents the sum of its member processes, so group ordering must use these totals.
+    AppMetrics := TDictionary<Cardinal, TAppSortMetrics>.Create;
+    try
+      for I := 0 to ATargetCount - 1 do
+        if SubSlice[I].Category = pcApps then
+        begin
+          if not AppMetrics.TryGetValue(SubSlice[I].AppRootPid, Metrics) then
+          begin
+            Metrics.CpuPct := 0.0;
+            Metrics.MemMB := 0.0;
+            Metrics.Threads := 0;
+            Metrics.RootProcess := SubSlice[I];
+          end;
 
-    TArray.Sort<TProcessSample>(SubSlice, Comparer);
-    OrderProcessesForTree(SubSlice);
+          Metrics.CpuPct := Metrics.CpuPct + EnsureRange(SubSlice[I].CpuPct, 0.0, 100.0);
+          Metrics.MemMB := Metrics.MemMB + Max(0.0, SubSlice[I].MemMB);
+          Inc(Metrics.Threads, SubSlice[I].Threads);
+          if SubSlice[I].Pid = SubSlice[I].AppRootPid then
+            Metrics.RootProcess := SubSlice[I];
+          AppMetrics.AddOrSetValue(SubSlice[I].AppRootPid, Metrics);
+        end;
 
+      Comparer := TComparer<TProcessSample>.Construct(
+        function(const L, R: TProcessSample): Integer
+        begin
+          // Keep category membership deterministic; the grid renders each category
+          // in its own section, but a total ordering also keeps the sort comparator valid.
+          Result := CompareValue(Ord(L.Category), Ord(R.Category));
+          if Result <> 0 then
+            Exit;
+
+          if (L.Category = pcApps) and (L.AppRootPid <> R.AppRootPid) then
+          begin
+            // Compare application groups by their aggregate values. Every process
+            // belonging to the same application receives the same group-level key.
+            if not AppMetrics.TryGetValue(L.AppRootPid, LeftMetrics) or
+               not AppMetrics.TryGetValue(R.AppRootPid, RightMetrics) then
+              Result := 0
+            else
+              case SortCol of
+                1:
+                  Result := CompareValue(L.AppRootPid, R.AppRootPid);
+                2:
+                  Result := CompareValue(LeftMetrics.CpuPct, RightMetrics.CpuPct);
+                3:
+                  Result := CompareValue(LeftMetrics.MemMB, RightMetrics.MemMB);
+                4:
+                  Result := CompareValue(LeftMetrics.Threads, RightMetrics.Threads);
+                5, 6:
+                  Result := CompareProcessesByColumn(LeftMetrics.RootProcess,
+                    RightMetrics.RootProcess, SortCol);
+              else
+                Result := CompareText(LeftMetrics.RootProcess.Name,
+                  RightMetrics.RootProcess.Name);
+              end;
+
+            if Result = 0 then
+              Result := CompareValue(L.AppRootPid, R.AppRootPid);
+          end
+          else
+            // Within one application, sort every process by its own column value.
+            // This changes child order without separating it from its application group.
+            Result := CompareProcessesByColumn(L, R, SortCol);
+
+          if not SortAsc then
+            Result := -Result;
+          if Result = 0 then
+            Result := CompareText(L.Name, R.Name);
+          if Result = 0 then
+            Result := CompareValue(L.Pid, R.Pid);
+        end);
+
+      TArray.Sort<TProcessSample>(SubSlice, Comparer);
+    finally
+      AppMetrics.Free;
+    end;
+
+    // Do not call OrderProcessesForTree here: it would move process roots ahead
+    // of the requested order. PopulateGroupedGridRows groups app members by AppRootPid.
     for I := 0 to ATargetCount - 1 do
       ASnap.Processes[I] := SubSlice[I];
   end;
@@ -3201,4 +3273,4 @@ begin
 end;
 
 end.
-
+
