@@ -17,7 +17,7 @@ A Windows process and system monitoring application built with **Delphi 12 (VCL)
 
 The following images are intended to show the application UI and its custom controls. Add the screenshots to `Docs/screenshots/` using these filenames, or update the paths below to match the actual image names.
 
-## 📸 Main Window
+## 🪟 Main Window
 
 <p align="center">
   <img src="Docs/screenshots/main-window.png" alt="Main Window" width="800">
