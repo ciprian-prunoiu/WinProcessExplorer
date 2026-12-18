@@ -94,7 +94,7 @@ The application also provides process details, a confirmation dialog for process
 
 ---
 
-## Features
+## ✨ Features
 
 ### 1. Live system telemetry
 
